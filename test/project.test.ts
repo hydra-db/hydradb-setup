@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
-import { detectProject, ensureGitignore, parseDotenv, sdkInstallCommand, upsertEnvFile, writeLink, readLink, installSdk } from "../src/project";
+import { detectProject, ensureGitignore, parseDotenv, sdkInstallCommand, upsertEnvFile, writeLink, readLink, installSdk, recordPythonDependency } from "../src/project";
 import { FakeRunner } from "../src/runner";
 import { sandbox, read, write, KEY } from "./helpers";
 import { editJsonFile, writeAtomic } from "../src/fsutil";
@@ -121,4 +121,38 @@ test("gitignore: an entry negated by a later !line is added again at the end", (
   assert.deepEqual(g.added, [".env"]);
   assert.match(read(path.join(s.dir, ".gitignore")), /!\.env\n(.*\n)*\.env\n$/);
   assert.equal(ensureGitignore(s.dir, [".env"]).action, "unchanged");
+});
+
+test("pip projects: the SDK goes into requirements.txt, else pyproject's [project] dependencies, else the line to add is shown", (t) => {
+  const s = sandbox(); t.after(s.cleanup);
+  const req = path.join(s.dir, "requirements.txt");
+  write(req, "flask==3.0");
+  const c = recordPythonDependency(s.dir, detectProject(s.dir));
+  assert.equal(c?.action, "updated");
+  assert.equal(read(req), "flask==3.0\nhydradb-sdk>=2,<3\n");
+  assert.equal(detectProject(s.dir).hasSdk, true, "found as a dependency next time");
+  assert.equal(recordPythonDependency(s.dir, detectProject(s.dir)), null, "nothing to do once present");
+
+  for (const [before, after] of [
+    ['[project]\nname = "x"\ndependencies = [\n    "flask",\n]\n\n[tool.x]\ndependencies = []\n', '[project]\nname = "x"\ndependencies = [\n    "hydradb-sdk>=2,<3",\n    "flask",\n]\n\n[tool.x]\ndependencies = []\n'],
+    ['[project]\nname = "x"\ndependencies = []\n', '[project]\nname = "x"\ndependencies = ["hydradb-sdk>=2,<3"]\n'],
+    ['[project]\ndependencies = ["flask"]\n', '[project]\ndependencies = ["hydradb-sdk>=2,<3", "flask"]\n'],
+  ]) {
+    const p = sandbox(); t.after(p.cleanup);
+    write(path.join(p.dir, "pyproject.toml"), before!);
+    assert.equal(recordPythonDependency(p.dir, detectProject(p.dir))?.action, "updated");
+    assert.equal(read(path.join(p.dir, "pyproject.toml")), after);
+  }
+
+  const n = sandbox(); t.after(n.cleanup);
+  write(path.join(n.dir, "pyproject.toml"), '[build-system]\nrequires = ["setuptools"]\n');
+  const none = recordPythonDependency(n.dir, detectProject(n.dir));
+  assert.equal(none?.action, "skipped");
+  assert.match(none?.note ?? "", /add "hydradb-sdk>=2,<3" to your project's dependencies/);
+  assert.equal(read(path.join(n.dir, "pyproject.toml")), '[build-system]\nrequires = ["setuptools"]\n', "no manifest invented");
+
+  const u = sandbox(); t.after(u.cleanup);
+  write(path.join(u.dir, "pyproject.toml"), "[project]\ndependencies = []\n");
+  write(path.join(u.dir, "uv.lock"), "");
+  assert.equal(recordPythonDependency(u.dir, detectProject(u.dir)), null, "uv add records it itself");
 });

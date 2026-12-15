@@ -68,12 +68,52 @@ export function sdkInstallCommand(info: ProjectInfo): [string, string[]] | null 
     case "npm":
       return ["npm", ["install", NODE_SDK]];
     case "uv":
-      return ["uv", ["add", `${PYTHON_SDK}>=2,<3`]];
+      return ["uv", ["add", PYTHON_REQUIREMENT]];
     case "poetry":
       return ["poetry", ["add", `${PYTHON_SDK}@>=2,<3`]];
     case "pip":
-      return ["python3", ["-m", "pip", "install", `${PYTHON_SDK}>=2,<3`]];
+      return ["python3", ["-m", "pip", "install", PYTHON_REQUIREMENT]];
   }
+}
+
+export const PYTHON_REQUIREMENT = `${PYTHON_SDK}>=2,<3`;
+
+/**
+ * pip installs into the current interpreter only, so for pip projects the SDK
+ * is also written into the project's own manifest: requirements.txt, else the
+ * `[project]` dependencies of pyproject.toml. With neither, nothing is
+ * invented: the change says which line to add. (uv and poetry record it
+ * themselves.)
+ */
+export function recordPythonDependency(dir: string, info: ProjectInfo): Change | null {
+  if (info.language !== "python" || info.packageManager !== "pip" || info.hasSdk) return null;
+  const reqFile = path.join(dir, "requirements.txt");
+  const req = readText(reqFile);
+  if (req !== null) {
+    const eol = eolOf(req);
+    const next = req + (req === "" || req.endsWith("\n") ? "" : eol) + PYTHON_REQUIREMENT + eol;
+    return { path: "requirements.txt", action: writeIfChanged(reqFile, next), note: `added ${PYTHON_REQUIREMENT}` };
+  }
+  const pyFile = path.join(dir, "pyproject.toml");
+  const py = readText(pyFile);
+  if (py !== null) {
+    const section = /^\[project\][ \t]*\r?$/m.exec(py);
+    if (section) {
+      const after = section.index + section[0].length;
+      const nextHeader = /^\[/m.exec(py.slice(after));
+      const end = nextHeader ? after + nextHeader.index : py.length;
+      const dep = /^dependencies[ \t]*=[ \t]*\[/m.exec(py.slice(after, end));
+      if (dep) {
+        const at = after + dep.index + dep[0].length;
+        const rest = py.slice(at);
+        const eol = eolOf(py);
+        const quoted = JSON.stringify(PYTHON_REQUIREMENT);
+        const insert = /^[ \t]*\r?\n/.test(rest) ? `${eol}    ${quoted},` : /^[ \t]*\]/.test(rest) ? quoted : `${quoted}, `;
+        return { path: "pyproject.toml", action: writeIfChanged(pyFile, py.slice(0, at) + insert + rest), note: `added ${PYTHON_REQUIREMENT} to [project] dependencies` };
+      }
+    }
+  }
+  return { action: "skipped", note: `add "${PYTHON_REQUIREMENT}" to your project's dependencies so it is installed wherever the app runs` };
 }
 
 export async function installSdk(dir: string, info: ProjectInfo, runner: Runner): Promise<Change> {

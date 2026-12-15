@@ -10,7 +10,7 @@ import { apiBase, forgetProjectKey, keyIdOf, readLogin, recordProjectKey, signIn
 import { display, type Change } from "./fsutil";
 import { HydraApi, type FetchFn } from "./api";
 import { applyPlan, isAgentId, plan, type AgentId } from "./agents";
-import { detectProject, ensureGitignore, installSdk, notIgnoredByGit, parseDotenv, trackedByGit, upsertEnvFile, writeLink, type EnvLine } from "./project";
+import { detectProject, ensureGitignore, installSdk, recordPythonDependency, notIgnoredByGit, parseDotenv, trackedByGit, upsertEnvFile, writeLink, type EnvLine } from "./project";
 import { readText } from "./fsutil";
 import type { Runner } from "./runner";
 
@@ -228,6 +228,8 @@ export async function runInit(o: InitOptions): Promise<InitResult> {
   if (o.noSdk || o.goal === "coding") {
     changes.push({ action: "skipped", note: o.goal === "coding" ? "SDK not installed (goal: memory for your coding agent)" : "SDK not installed (--no-sdk)" });
   } else {
+    const manifest = recordPythonDependency(o.dir, info);
+    if (manifest) changes.push(manifest);
     changes.push(await installSdk(o.dir, info, o.runner));
   }
 
