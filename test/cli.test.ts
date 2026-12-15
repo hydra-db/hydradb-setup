@@ -184,6 +184,7 @@ test("signing in again keeps the earlier sign-in's folder keys and key, so logou
 test("doctor and status take --base-url", async (t) => {
   const s = sandbox(); t.after(s.cleanup);
   writeLogin(s.env, { version: 1, api_key: KEY, api_key_source: "cli", base_url: "https://api.hydradb.com", dashboard_url: "https://d", database: "db1", created_at: "x" });
+  s.env.HYDRADB_API_KEY = "hdb_live_ENVKEY.x";
   const ff = fakeFetch({});
   const h = io(s, ff.fn);
   await run(["doctor", "--json", "--base-url", "https://flag.example"], h.io);
@@ -191,4 +192,22 @@ test("doctor and status take --base-url", async (t) => {
   const h2 = io(s);
   await run(["status", "--json", "--base-url", "https://flag.example"], h2.io);
   assert.equal(JSON.parse(h2.out.join("")).base_url, "https://flag.example");
+});
+
+test("logout --revoke revokes every sign-in at its own server, whatever HYDRADB_BASE_URL says", async (t) => {
+  const s = sandbox(); t.after(s.cleanup);
+  writeLogin(s.env, {
+    version: 1, api_key: "hdb_live_CURA.a", api_key_source: "cli", base_url: "https://api.a.example", dashboard_url: "https://d", created_at: "x",
+    project_keys: [{ api_key_id: "hdb_live_FA", label: "fa", folder: "/fa", created_at: "x" }],
+    previous: [{ version: 1, api_key: "hdb_live_OLDB.b", api_key_source: "cli", base_url: "https://api.b.example", dashboard_url: "https://d", created_at: "x", project_keys: [{ api_key_id: "hdb_live_FB", label: "fb", folder: "/fb", created_at: "x" }] }],
+  });
+  s.env.HYDRADB_BASE_URL = "https://api.b.example";
+  const okRoute = () => ({ status: 200, body: {} });
+  const ff = fakeFetch({ "DELETE /cli/keys/hdb_live_FA": okRoute, "DELETE /cli/keys/hdb_live_CURA": okRoute, "DELETE /cli/keys/hdb_live_FB": okRoute, "DELETE /cli/keys/hdb_live_OLDB": okRoute });
+  assert.equal(await run(["logout", "--revoke"], io(s, ff.fn).io), 0);
+  assert.equal(ff.calls.length, 4);
+  for (const c of ff.calls) {
+    const want = c.headers.Authorization === "Bearer hdb_live_CURA.a" ? "https://api.a.example" : "https://api.b.example";
+    assert.equal(c.url.origin, want, `${c.url.pathname} signed with ${c.headers.Authorization} went to ${c.url.origin}`);
+  }
 });

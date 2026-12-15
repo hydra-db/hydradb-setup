@@ -18,7 +18,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { HydraApi, type FetchFn } from "./api";
-import { apiBase, forgetProjectKey, keyIdOf, readLogin, signIns, type Env } from "./config";
+import { forgetProjectKey, signInBase, keyIdOf, readLogin, signIns, type Env } from "./config";
 import { readText, writeAtomic } from "./fsutil";
 import { parseDotenv, removeEnvVar } from "./project";
 
@@ -91,7 +91,7 @@ export async function runUnlink(o: { dir: string; env: Env; fetchFn: FetchFn; ba
   const record = owner?.project_keys?.find((k) => k.api_key_id === id);
   const label = record?.label;
   const signer = owner ?? all[0]!;
-  const api = new HydraApi(apiBase(o.env, o.baseFlag, signer), signer.api_key, o.fetchFn);
+  const api = new HydraApi(signInBase(o.env, o.baseFlag, signer), signer.api_key, o.fetchFn);
   const r = await api.revokeKey(id);
   if (r.ok || (r.error.status === 404 && record)) {
     removeEnvVar(file, "HYDRADB_API_KEY");

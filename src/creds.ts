@@ -12,8 +12,8 @@
  * An explicit --base-url outranks all of them.
  *
  * The saved login key is only ever sent to the server it was made for. A
- * repository (its env files or .hydradb) can point at another server for its
- * own key, but never borrow the login key for it.
+ * repository (its env files or .hydradb), HYDRADB_BASE_URL or --base-url can
+ * point at another server for a key of its own, but never borrow the login key.
  */
 import path from "node:path";
 import { baseUrl as defaultBase, readLogin, sameOrigin, type Env } from "./config";
@@ -72,8 +72,9 @@ export function resolveCreds(dir: string, env: Env, baseFlag?: string): Creds {
     }
   }
   out.baseUrl = out.baseUrl.replace(/\/+$/, "");
-  if (login && out.from.apiKey === "login" && out.from.baseUrl && REPO_SOURCES.includes(out.from.baseUrl) && !sameOrigin(out.baseUrl, login.base_url)) {
-    out.blocked = `This folder's ${out.from.baseUrl} points at ${out.baseUrl}, but your saved sign-in is for ${login.base_url}, so its key was not sent there. Put a key for that server in HYDRADB_API_KEY, or remove the base URL from ${out.from.baseUrl}.`;
+  if (login && out.from.apiKey === "login" && !sameOrigin(out.baseUrl, login.base_url)) {
+    const where = out.from.baseUrl && REPO_SOURCES.includes(out.from.baseUrl) ? `This folder's ${out.from.baseUrl}` : out.from.baseUrl === "flag" ? "--base-url" : "HYDRADB_BASE_URL";
+    out.blocked = `${where} points at ${out.baseUrl}, but your saved sign-in is for ${login.base_url}, so its key was not sent there. Put a key for that server in HYDRADB_API_KEY, sign in to it with \`login --base-url ${out.baseUrl}\`, or remove the override.`;
     delete out.apiKey;
     delete out.from.apiKey;
   }

@@ -6,7 +6,7 @@
 import path from "node:path";
 import fs from "node:fs";
 import os from "node:os";
-import { apiBase, forgetProjectKey, keyIdOf, readLogin, recordProjectKey, signIns, sanitizeDeviceName, type Env, type LoginConfig } from "./config";
+import { apiBase, forgetProjectKey, sameOrigin, signInBase, keyIdOf, readLogin, recordProjectKey, signIns, sanitizeDeviceName, type Env, type LoginConfig } from "./config";
 import { display, type Change } from "./fsutil";
 import { HydraApi, type FetchFn } from "./api";
 import { applyPlan, isAgentId, plan, type AgentId } from "./agents";
@@ -133,6 +133,12 @@ export async function runInit(o: InitOptions): Promise<InitResult> {
     );
   }
   const base = apiBase(o.env, o.baseFlag, login);
+  // The login key only ever goes to the server it was made for.
+  if (login && !sameOrigin(base, login.base_url)) {
+    throw new InitError(
+      `You are signed in to ${login.base_url}, but the API URL here is ${base} (from ${o.baseFlag ? "--base-url" : "HYDRADB_BASE_URL"}). Nothing was changed, and your key was not sent there. Sign in to that server with \`npx -y @hydradb/cli@latest login --base-url ${base}\`, or drop the override.`,
+    );
+  }
   const shown = (p: string) => display(p, o.home, o.dir);
   const agent = o.agent as AgentId | undefined;
 
@@ -196,7 +202,7 @@ export async function runInit(o: InitOptions): Promise<InitResult> {
         // sign-in that made it). One that can't be revoked stays on record.
         for (const si of signIns(readLogin(o.env))) {
           for (const old of (si.project_keys ?? []).filter((k) => k.folder === path.resolve(o.dir) && k.api_key_id !== made.data!.api_key_id)) {
-            const r = await new HydraApi(apiBase(o.env, o.baseFlag, si), si.api_key, o.fetchFn).revokeKey(old.api_key_id);
+            const r = await new HydraApi(signInBase(o.env, o.baseFlag, si), si.api_key, o.fetchFn).revokeKey(old.api_key_id);
             if (r.ok || r.error.status === 404) forgetProjectKey(o.env, old.api_key_id);
             else warnings.push(`The previous key for this folder ("${old.label}") still works: it couldn't be revoked (${r.error.explain}). Revoke it in the dashboard under API keys, or with \`logout --revoke\`.`);
           }

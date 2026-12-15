@@ -12,7 +12,7 @@ import http from "node:http";
 import os from "node:os";
 import type { AddressInfo } from "node:net";
 import { baseUrl, dashboardUrl, readLogin, sameOrigin, sanitizeDeviceName, saveNewLogin, type Env, type LoginConfig } from "./config";
-import type { FetchFn } from "./api";
+import { HydraApi, type FetchFn } from "./api";
 import type { Runner } from "./runner";
 
 export const CLIENT_ID = "hydradb-cli";
@@ -215,9 +215,17 @@ export async function login(o: LoginOptions): Promise<LoginConfig> {
   const resource = baseUrl(o.env, o.baseFlag);
   // One sign-in per computer: reuse it rather than mint another login key.
   const saved = readLogin(o.env);
+  // A key the server refuses (revoked) is not reused, and not kept either.
+  let refusedKey: string | undefined;
   if (saved && !o.force && sameOrigin(saved.base_url, resource) && (!o.workspaceId || o.workspaceId === saved.workspace_id)) {
-    o.log(`Already signed in${saved.email ? ` as ${saved.email}` : ""}${saved.workspace_name ? ` (${saved.workspace_name})` : ""}. Pass --force to sign in again.`);
-    return saved;
+    const check = await new HydraApi(saved.base_url, saved.api_key, o.fetchFn).listDatabases();
+    if (!check.ok && check.error.status === 401) {
+      refusedKey = saved.api_key;
+      o.log("Your saved sign-in was revoked; signing in again.");
+    } else {
+      o.log(`Already signed in${saved.email ? ` as ${saved.email}` : ""}${saved.workspace_name ? ` (${saved.workspace_name})` : ""}. Pass --force to sign in again.`);
+      return saved;
+    }
   }
   const { verifier, challenge } = pkcePair();
   const state = crypto.randomBytes(16).toString("base64url");
@@ -258,6 +266,6 @@ export async function login(o: LoginOptions): Promise<LoginConfig> {
     email: tok.user_email,
     created_at: new Date().toISOString(),
   };
-  saveNewLogin(o.env, cfg);
+  saveNewLogin(o.env, cfg, { dropKey: refusedKey });
   return readLogin(o.env) ?? cfg;
 }

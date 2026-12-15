@@ -76,6 +76,16 @@ export function apiBase(env: Env, flag: string | undefined, login: { base_url?: 
   return trimSlash(flag || env.HYDRADB_BASE_URL || login?.base_url || DEFAULT_BASE_URL);
 }
 
+/**
+ * The server for a request signed with a sign-in's own key: the usual order
+ * (flag, env, saved), but never another origin than the one the key was made
+ * for. An override on another server falls back to the sign-in's own.
+ */
+export function signInBase(env: Env, flag: string | undefined, si: { base_url: string }): string {
+  const wanted = apiBase(env, flag, si);
+  return sameOrigin(wanted, si.base_url) ? wanted : trimSlash(si.base_url);
+}
+
 /** True when two URLs share scheme, host and port. */
 export function sameOrigin(a: string, b: string): boolean {
   try {
@@ -124,9 +134,10 @@ export function signIns(cfg: LoginConfig | null): SignIn[] {
  * folder-key records) instead of being dropped, so its keys can still be
  * listed and revoked.
  */
-export function saveNewLogin(env: Env, cfg: LoginConfig): void {
+export function saveNewLogin(env: Env, cfg: LoginConfig, opts: { dropKey?: string } = {}): void {
   const old = readLogin(env);
-  const keep = signIns(old).filter((s) => s.api_key !== cfg.api_key && (s.project_keys?.length || s.api_key));
+  // `dropKey`: a sign-in the server refused (revoked). It can't revoke anything any more.
+  const keep = signIns(old).filter((s) => s.api_key !== cfg.api_key && s.api_key !== opts.dropKey);
   const { previous: _ignored, ...fresh } = cfg;
   writeLogin(env, keep.length ? { ...fresh, previous: keep } : fresh);
 }

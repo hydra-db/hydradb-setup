@@ -6,7 +6,7 @@
  * No command ever prints an API key.
  */
 import path from "node:path";
-import { apiBase, deleteLogin, homeDir, keyIdOf, maskKey, readLogin, configFile, signIns, writeLogin, type Env, type ProjectKeyRecord, type SignIn } from "./config";
+import { deleteLogin, signInBase, homeDir, keyIdOf, maskKey, readLogin, configFile, signIns, writeLogin, type Env, type ProjectKeyRecord, type SignIn } from "./config";
 import { display } from "./fsutil";
 import { login } from "./login";
 import { formatInit, InitError, runInit } from "./init";
@@ -233,7 +233,7 @@ export async function run(argv: string[], io: Io): Promise<number> {
           // revoke them later) and stays saved, so the command can be rerun.
           const left: SignIn[] = [];
           for (const si of all) {
-            const api = new HydraApi(apiBase(io.env, str(flags["base-url"]), si), si.api_key, io.fetchFn);
+            const api = new HydraApi(signInBase(io.env, str(flags["base-url"]), si), si.api_key, io.fetchFn);
             const live: ProjectKeyRecord[] = [];
             for (const k of si.project_keys ?? []) {
               const r = await api.revokeKey(k.api_key_id);

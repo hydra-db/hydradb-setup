@@ -172,7 +172,7 @@ test("doctor honours an explicit base URL over the environment and the saved one
   const s = sandbox(); t.after(s.cleanup);
   loginAt(s);
   const ff = happy();
-  const r = await runDoctor({ dir: s.dir, env: { ...s.env, HYDRADB_BASE_URL: "https://env.example" }, fetchFn: ff.fn, sleep: async () => undefined, baseFlag: "https://flag.example" });
+  const r = await runDoctor({ dir: s.dir, env: { ...s.env, HYDRADB_API_KEY: KEY, HYDRADB_BASE_URL: "https://env.example" }, fetchFn: ff.fn, sleep: async () => undefined, baseFlag: "https://flag.example" });
   assert.equal(r.ok, true, JSON.stringify(r));
   assert.ok(ff.calls.every((c) => c.url.origin === "https://flag.example"), ff.calls.map((c) => c.url.origin).join());
 });
@@ -194,4 +194,17 @@ test("doctor: per-item daily limits and the ended Free plan get the same billing
   assert.match(reads.checks.find((c) => c.name === "store")!.detail, /Daily reads limit reached; resets at midnight UTC/);
   const free = await runDoctor({ dir: s.dir, env: env(s), fetchFn: item({ error_code: "FREE_PLAN_DEPRECATED" }), sleep: async () => undefined });
   assert.match(free.checks.find((c) => c.name === "store")!.detail, /old Free plan/);
+});
+
+test("HYDRADB_BASE_URL or --base-url on another server never receives the saved login key", async (t) => {
+  for (const [envBase, flag] of [["https://other.example", undefined], [undefined, "https://other.example"]] as const) {
+    const s = sandbox(); t.after(s.cleanup);
+    loginAt(s);
+    const ff = happy();
+    const e = envBase ? { ...s.env, HYDRADB_BASE_URL: envBase } : s.env;
+    const r = await runDoctor({ dir: s.dir, env: e, fetchFn: ff.fn, sleep: async () => undefined, baseFlag: flag, });
+    assert.equal(r.ok, false);
+    assert.equal(ff.calls.length, 0);
+    assert.match(r.checks[0]!.detail, /other\.example/);
+  }
 });

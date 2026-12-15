@@ -141,3 +141,13 @@ test("unlink also takes the key out of the Claude plugin's .hydradb-plugin.local
   await runUnlink({ dir: c.dir, env: c.env, fetchFn: fakeFetch({ "DELETE /cli/keys/hdb_live_FOLDER111": () => ({ status: 200, body: {} }) }).fn });
   assert.deepEqual(JSON.parse(read(plugin(c))), { apiKey: "hdb_live_ELSE.x" });
 });
+
+test("unlink never sends the sign-in key to another server than the sign-in's", async (t) => {
+  const s = sandbox(); t.after(s.cleanup);
+  signIn(s);
+  envFile(s);
+  const ff = fakeFetch({ "DELETE /cli/keys/hdb_live_FOLDER111": () => ({ status: 200, body: {} }) });
+  const r = await runUnlink({ dir: s.dir, env: { ...s.env, HYDRADB_BASE_URL: "https://other.example" }, fetchFn: ff.fn });
+  assert.ok(ff.calls.every((c) => c.url.origin === "https://api.test"), ff.calls.map((c) => c.url.origin).join());
+  assert.equal(r.outcome, "revoked");
+});

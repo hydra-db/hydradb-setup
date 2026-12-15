@@ -166,18 +166,30 @@ test("a --workspace other than the signed-in one is refused before any key or fi
   assert.deepEqual(fs.readdirSync(s.dir), [], "no file written");
 });
 
-test("API URL order is --base-url, then HYDRADB_BASE_URL, then the saved login's", async (t) => {
+test("API URL order is --base-url, then HYDRADB_BASE_URL, then the saved login's (on the login's own server)", async (t) => {
   for (const [flag, envBase, want] of [
-    [undefined, "https://env.example", "https://env.example"],
-    ["https://flag.example", "https://env.example", "https://flag.example"],
-    [undefined, undefined, "https://api.hydradb.com"],
+    [undefined, "https://api.hydradb.com/env", "https://api.hydradb.com/env"],
+    ["https://api.hydradb.com/flag", "https://api.hydradb.com/env", "https://api.hydradb.com/flag"],
+    [undefined, undefined, "https://api.hydradb.com/"],
   ] as const) {
     const s = sandbox(); t.after(s.cleanup);
     signIn(s.env);
     const env = envBase ? { ...s.env, HYDRADB_BASE_URL: envBase } : s.env;
-    const ff = ready();
+    const ff = fakeFetch({ [`GET ${new URL(want).pathname.replace(/\/$/, "")}/databases/status`]: () => ({ status: 200, body: { data: { infra: { ready_for_ingestion: true } } } }) });
     await runInit({ dir: s.dir, home: s.home, env, runner: new FakeRunner(), fetchFn: ff.fn, database: "db1", baseFlag: flag });
-    assert.ok(ff.calls.length && ff.calls.every((c) => c.url.origin === want), `${flag}/${envBase}: ${ff.calls.map((c) => c.url.origin).join()}`);
+    assert.ok(ff.calls.length && ff.calls.every((c) => c.url.href.startsWith(want)), `${flag}/${envBase}: ${ff.calls.map((c) => c.url.href).join()}`);
+  }
+});
+
+test("an API URL on another server than the sign-in's is refused before the login key is sent anywhere", async (t) => {
+  for (const [flag, envBase] of [[undefined, "https://other.example"], ["https://other.example", undefined]] as const) {
+    const s = sandbox(); t.after(s.cleanup);
+    signIn(s.env);
+    const env = envBase ? { ...s.env, HYDRADB_BASE_URL: envBase } : s.env;
+    const ff = withKeys();
+    await assert.rejects(runInit({ dir: s.dir, home: s.home, env, runner: new FakeRunner(), fetchFn: ff.fn, database: "db1", baseFlag: flag }), /signed in to https:\/\/api\.hydradb\.com.*other\.example.*login --base-url/s);
+    assert.equal(ff.calls.length, 0);
+    assert.ok(!fs.existsSync(path.join(s.dir, ".env.local")));
   }
 });
 

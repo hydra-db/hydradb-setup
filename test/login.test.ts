@@ -129,3 +129,25 @@ test("a new sign-in keeps the earlier one (its key and folder-key records) for l
   assert.equal(lg.previous?.[0]?.api_key, KEY);
   assert.deepEqual(lg.previous?.[0]?.project_keys?.map((k) => k.api_key_id), ["hdb_live_A1"]);
 });
+
+test("login checks a saved sign-in before reusing it: a revoked key (401) starts a real sign-in", async (t) => {
+  const s = sandbox(); t.after(s.cleanup);
+  writeLogin(s.env, { version: 1, api_key: KEY, api_key_source: "cli", base_url: "https://api.hydradb.com", dashboard_url: "https://d.example", workspace_id: "ws1", created_at: "x" });
+  let urls = 0;
+  const revoked = fakeFetch({ "GET /databases": () => ({ status: 401, body: { error: { code: "UNAUTHORIZED" } } }) });
+  await assert.rejects(login({ env: s.env, fetchFn: revoked.fn, runner: new FakeRunner([]), log: () => {}, noBrowser: true, timeoutMs: 200, onUrl: () => urls++ }));
+  assert.equal(urls, 1, "a revoked key is not reported as signed in");
+  assert.equal(revoked.calls[0]?.headers.Authorization, `Bearer ${KEY}`);
+  assert.equal(revoked.calls[0]?.url.origin, "https://api.hydradb.com");
+  const fine = fakeFetch({ "GET /databases": () => ({ status: 200, body: { data: [] } }) });
+  const cfg = await login({ env: s.env, fetchFn: fine.fn, runner: new FakeRunner([]), log: () => {}, noBrowser: true, timeoutMs: 200, onUrl: () => urls++ });
+  assert.equal(cfg.api_key, KEY);
+  assert.equal(urls, 1, "a valid key is reused");
+});
+
+test("a sign-in whose key was revoked is not kept for logout --revoke (it can't revoke anything any more)", (t) => {
+  const s = sandbox(); t.after(s.cleanup);
+  writeLogin(s.env, { version: 1, api_key: KEY, api_key_source: "cli", base_url: "https://api.hydradb.com", dashboard_url: "https://d", created_at: "x" });
+  saveNewLogin(s.env, { version: 1, api_key: "hdb_live_N.x", api_key_source: "cli", base_url: "https://api.hydradb.com", dashboard_url: "https://d", created_at: "y" }, { dropKey: KEY });
+  assert.equal(readLogin(s.env)!.previous, undefined);
+});
