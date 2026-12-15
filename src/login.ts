@@ -16,6 +16,7 @@ import os from "node:os";
 import type { AddressInfo } from "node:net";
 import { baseUrl, dashboardUrl, readLogin, sameOrigin, sanitizeDeviceName, saveNewLogin, type Env, type LoginConfig } from "./config";
 import { HydraApi, type FetchFn } from "./api";
+import { unreachable } from "./proxy";
 import { LoginPending, clearPending, readPending, savePending, startDevice, waitForDevice, type DeviceAnswer, type DeviceRequest, type DeviceTarget } from "./device";
 import type { Runner } from "./runner";
 
@@ -287,8 +288,14 @@ export async function login(o: LoginOptions): Promise<LoginConfig> {
 
   const pending = readPending(o.env, target);
   // Null on a dashboard without code sign-in: then only the browser flow is left.
-  const device = pending ?? (await startDevice(o.fetchFn, target, deviceName));
   const local = !o.noBrowser && hasLocalBrowser(o.env);
+  const device =
+    pending ??
+    (await startDevice(o.fetchFn, target, deviceName).catch(() => {
+      // A browser here may still get through (its own proxy settings).
+      if (local) return null;
+      throw new Error(unreachable([dashboard, resource], o.env));
+    }));
 
   // The browser on this computer, which hands the approval straight back.
   if (local || !device) {

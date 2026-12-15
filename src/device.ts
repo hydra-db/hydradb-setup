@@ -78,26 +78,22 @@ async function post(fetchFn: FetchFn, url: string, form: Record<string, string>)
   return { status: res.status, body };
 }
 
-/** Null when this dashboard has no such sign-in (an older one) or can't be reached. */
+/** Null when this dashboard has no such sign-in (an older one). Throws when it can't be reached. */
 export async function startDevice(fetchFn: FetchFn, target: DeviceTarget, deviceName: string): Promise<DeviceRequest | null> {
   const form: Record<string, string> = { client_id: CLIENT_ID, scope: "hydradb", resource: target.resource, device_name: deviceName };
   if (target.workspaceId) form.workspace_id = target.workspaceId;
   if (target.database) form.database = target.database;
-  try {
-    const { status, body } = await post(fetchFn, `${target.dashboard}/api/oauth/device`, form);
-    const { device_code, user_code, verification_uri_complete: link } = body;
-    if (status !== 200 || typeof device_code !== "string" || typeof user_code !== "string" || typeof link !== "string") return null;
-    return {
-      target,
-      device_code,
-      user_code,
-      link,
-      interval_s: Number(body.interval) || 5,
-      expires_at: Date.now() + (Number(body.expires_in) || 600) * 1000,
-    };
-  } catch {
-    return null;
-  }
+  const { status, body } = await post(fetchFn, `${target.dashboard}/api/oauth/device`, form);
+  const { device_code, user_code, verification_uri_complete: link } = body;
+  if (status !== 200 || typeof device_code !== "string" || typeof user_code !== "string" || typeof link !== "string") return null;
+  return {
+    target,
+    device_code,
+    user_code,
+    link,
+    interval_s: Number(body.interval) || 5,
+    expires_at: Date.now() + (Number(body.expires_in) || 600) * 1000,
+  };
 }
 
 export type DeviceAnswer = { token: TokenResponse } | { waiting: true } | { used: true };
