@@ -87,7 +87,41 @@ export async function runInit(o: InitOptions): Promise<InitResult> {
     apiKey = login.api_key;
   }
 
-  const database = o.database || (o.keyFromEnv ? o.env.HYDRADB_DATABASE : undefined) || login?.database;
+  // The folder's env files, read in the order every reader uses
+  // (resolveCreds): .env.local, then .env. A key already in one of them
+  // decides which file init writes; otherwise the project's default.
+  const info = detectProject(o.dir);
+  const ENV_FILES = [".env.local", ".env"] as const;
+  const fileVars = Object.fromEntries(ENV_FILES.map((n) => [n, parseDotenv(readText(path.join(o.dir, n)) ?? "")])) as Record<(typeof ENV_FILES)[number], Record<string, string>>;
+  const effective = (k: string) => {
+    for (const n of ENV_FILES) {
+      const v = fileVars[n][k]?.trim();
+      if (v) return { v, file: n };
+    }
+    return undefined;
+  };
+  const envFile = effective("HYDRADB_API_KEY")?.file ?? info.envFile;
+
+  // A database or collection the folder already uses must agree with the
+  // one asked for: readers would keep using the old one while the link and
+  // the agent name the new one.
+  for (const [k, want, flag] of [["HYDRADB_DATABASE", o.database, "--database"], ["HYDRADB_COLLECTION", o.collection, "--collection"]] as const) {
+    if (!want) continue;
+    if (o.keyFromEnv) {
+      const have = o.env[k]?.trim();
+      if (have && have !== want) throw new InitError(`This environment sets ${k}=${have}, but this setup asks for ${want}. Nothing was changed. Change that secret in the agent's environment, or run init with ${flag} ${have}.`);
+      continue;
+    }
+    const have = effective(k);
+    if (have && have.v !== want && (!o.force || have.file !== envFile)) {
+      throw new InitError(
+        `${have.file} already sets ${k}=${have.v}, but this setup asks for ${want}. Nothing was changed. ` +
+          (have.file === envFile ? `Pass --force to replace it, or run init with ${flag} ${have.v}.` : `Edit ${have.file} (it is read before ${envFile}), or run init with ${flag} ${have.v}.`),
+      );
+    }
+  }
+  const database = o.database || (o.keyFromEnv ? o.env.HYDRADB_DATABASE : effective("HYDRADB_DATABASE")?.v) || login?.database;
+  const collection = o.collection || (o.keyFromEnv ? o.env.HYDRADB_COLLECTION : effective("HYDRADB_COLLECTION")?.v) || undefined;
   if (!database) throw new InitError("No database given. Pass --database <name> (the dashboard's prompt includes it).");
   if (!/^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/.test(database)) throw new InitError(`"${database}" is not a valid database name.`);
   const workspaceId = o.workspace || login?.workspace_id;
@@ -100,14 +134,13 @@ export async function runInit(o: InitOptions): Promise<InitResult> {
   }
   const base = apiBase(o.env, o.baseFlag, login);
   const shown = (p: string) => display(p, o.home, o.dir);
-  const info = detectProject(o.dir);
   const agent = o.agent as AgentId | undefined;
 
   // Key files must stay out of git, checked before any key exists: a file git
   // already tracks would carry the key into the next commit whatever
   // .gitignore says, and a later `!rule` can un-ignore it.
   const ignore = [
-    ...(o.keyFromEnv ? [] : [info.envFile]),
+    ...(o.keyFromEnv ? [] : [envFile]),
     ...(agent ? plan(agent, { dir: o.dir, home: o.home, database, workspaceId, apiKey: undefined, keyFromEnv: !!o.keyFromEnv, runner: o.runner }).gitignore : []),
   ];
   let gitignored: ReturnType<typeof ensureGitignore> | null = null;
@@ -140,7 +173,7 @@ export async function runInit(o: InitOptions): Promise<InitResult> {
   let keyLabel: string | undefined;
   let forceKey = false;
   if (!o.keyFromEnv && login) {
-    const existing = parseDotenv(readText(path.join(o.dir, info.envFile)) ?? "").HYDRADB_API_KEY?.trim();
+    const existing = fileVars[envFile as (typeof ENV_FILES)[number]]?.HYDRADB_API_KEY?.trim();
     if (existing && existing !== login.api_key && !o.force) {
       apiKey = existing;
       keySource = "existing";
@@ -189,18 +222,18 @@ export async function runInit(o: InitOptions): Promise<InitResult> {
   }
 
   // 1. Link file.
-  changes.push({ path: ".hydradb", action: writeLink(o.dir, { workspace_id: workspaceId, database, collection: o.collection, base_url: base }), note: `database link → ${database}` });
+  changes.push({ path: ".hydradb", action: writeLink(o.dir, { workspace_id: workspaceId, database, collection, base_url: base }), note: `database link → ${database}` });
 
   // 2. Env file (never when the key already lives in the cloud environment).
   if (!o.keyFromEnv) {
-    const envPath = path.join(o.dir, info.envFile);
+    const envPath = path.join(o.dir, envFile);
     // A new folder key replaces the login key a server without folder keys left here.
     const k = forceKey ? upsertEnvFile(envPath, [{ key: "HYDRADB_API_KEY", value: apiKey! }], true) : null;
     const vars: EnvLine[] = [
       { key: "HYDRADB_API_KEY", value: apiKey! },
       { key: "HYDRADB_DATABASE", value: database },
     ];
-    if (o.collection) vars.push({ key: "HYDRADB_COLLECTION", value: o.collection });
+    if (collection) vars.push({ key: "HYDRADB_COLLECTION", value: collection });
     const r = upsertEnvFile(envPath, vars, o.force);
     if (k) {
       r.added.unshift(...k.added);
@@ -209,8 +242,8 @@ export async function runInit(o: InitOptions): Promise<InitResult> {
       else if (k.action === "updated" && r.action === "unchanged") r.action = "updated";
     }
     const bits = [r.added.length ? `added ${r.added.join(", ")}` : "", r.replaced.length ? `replaced ${r.replaced.join(", ")}` : "", r.kept.length ? `kept existing ${r.kept.join(", ")} (use --force to replace)` : ""].filter(Boolean);
-    changes.push({ path: info.envFile, action: r.action, note: (bits.join("; ") || "already set") + " (values not displayed)" });
-    if (r.kept.includes("HYDRADB_API_KEY")) warnings.push(`${info.envFile} already had a different HYDRADB_API_KEY; it was kept. Pass --force to replace it.`);
+    changes.push({ path: envFile, action: r.action, note: (bits.join("; ") || "already set") + " (values not displayed)" });
+    if (r.kept.includes("HYDRADB_API_KEY")) warnings.push(`${envFile} already had a different HYDRADB_API_KEY; it was kept. Pass --force to replace it.`);
   }
 
   // 3. Agent plan.
@@ -255,7 +288,7 @@ export async function runInit(o: InitOptions): Promise<InitResult> {
     next_steps: [...(pl?.nextSteps ?? []), "Run `npx -y @hydradb/cli@latest doctor` to store and recall a first memory."],
     restart: pl?.restart,
     tooling: pl?.tooling,
-    env_file: info.envFile,
+    env_file: envFile,
     key: keySource,
     key_label: keyLabel,
   };

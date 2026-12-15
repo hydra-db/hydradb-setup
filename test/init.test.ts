@@ -249,3 +249,39 @@ test("a later !rule that un-ignores the env file is overridden, and git confirms
   const ci = await new RealRunner(process.env).run("git", ["check-ignore", "-q", ".env.local"], { cwd: s.dir });
   assert.equal(ci.code, 0, "ignored");
 });
+
+test("Python: a key already in .env.local (which readers check first) is kept there; no second key goes into .env", async (t) => {
+  const s = sandbox(); t.after(s.cleanup);
+  signIn(s.env);
+  write(path.join(s.dir, "requirements.txt"), "flask\n");
+  write(path.join(s.dir, ".env.local"), "HYDRADB_API_KEY=hdb_live_OLD.s\n");
+  const ff = withKeys();
+  const r = await runInit({ dir: s.dir, home: s.home, env: s.env, runner: new FakeRunner(), fetchFn: ff.fn, database: "db1", noSdk: true });
+  assert.equal(r.key, "existing");
+  assert.equal(r.env_file, ".env.local");
+  assert.equal(ff.posts.length, 0);
+  assert.ok(!fs.existsSync(path.join(s.dir, ".env")));
+  assert.match(read(path.join(s.dir, ".env.local")), /^HYDRADB_DATABASE=db1$/m);
+  const forced = await runInit({ dir: s.dir, home: s.home, env: s.env, runner: new FakeRunner(), fetchFn: ff.fn, database: "db1", noSdk: true, force: true });
+  assert.equal(forced.env_file, ".env.local");
+  assert.match(read(path.join(s.dir, ".env.local")), /^HYDRADB_API_KEY=hdb_live_PROJ0001\./m);
+  assert.ok(!fs.existsSync(path.join(s.dir, ".env")));
+});
+
+test("a different database (or collection) already in the env file is refused unless --force; without --database the file's one is used", async (t) => {
+  const s = sandbox(); t.after(s.cleanup);
+  signIn(s.env);
+  write(path.join(s.dir, ".env.local"), "HYDRADB_DATABASE=dbA\nHYDRADB_COLLECTION=c1\n");
+  const ff = withKeys();
+  const go = (o: { database?: string; collection?: string; force?: boolean }) => runInit({ dir: s.dir, home: s.home, env: s.env, runner: new FakeRunner(), fetchFn: ff.fn, noSdk: true, ...o });
+  await assert.rejects(go({ database: "dbB" }), /HYDRADB_DATABASE=dbA.*dbB.*--force/s);
+  await assert.rejects(go({ database: "dbA", collection: "c2" }), /HYDRADB_COLLECTION=c1/);
+  assert.equal(ff.posts.length, 0, "refused before any key");
+  assert.ok(!fs.existsSync(path.join(s.dir, ".hydradb")));
+  const kept = await go({});
+  assert.equal(kept.database, "dbA");
+  assert.deepEqual(JSON.parse(read(path.join(s.dir, ".hydradb"))), { workspace_id: "ws1", database: "dbA", collection: "c1" });
+  const forced = await go({ database: "dbB", force: true });
+  assert.equal(forced.database, "dbB");
+  assert.match(read(path.join(s.dir, ".env.local")), /^HYDRADB_DATABASE=dbB$/m);
+});
