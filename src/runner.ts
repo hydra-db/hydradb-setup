@@ -3,6 +3,12 @@
  * no test ever starts a real package manager or agent CLI. Commands are run
  * with an argument array, never through a shell, so no value is ever parsed
  * as shell syntax.
+ *
+ * Windows: native programs (rundll32, git, …) are started directly. Command
+ * shims (npm.cmd, pnpm.cmd, code.cmd, npx.cmd) can only run under cmd.exe, so
+ * they go through `cmd.exe /d /s /c "<line>"` with every argument quoted for
+ * the program and every cmd.exe metacharacter caret-escaped (the scheme
+ * cross-spawn uses), so `&`, `|`, `%` or quotes in a value stay data.
  */
 import { spawn } from "node:child_process";
 import fs from "node:fs";
@@ -13,6 +19,30 @@ export type RunResult = { code: number; stdout: string; stderr: string };
 export interface Runner {
   which(bin: string): Promise<string | null>;
   run(bin: string, args: string[], opts?: { cwd?: string; input?: string }): Promise<RunResult>;
+}
+
+export type SpawnPlan = { file: string; args: string[]; windowsVerbatimArguments?: boolean };
+
+const CMD_META = /([()\][%!^"`<>&|;, *?])/g;
+
+/** Quote one argument for the MSVCRT argv rules, then caret-escape it for cmd.exe. */
+export function escapeCmdArg(arg: string): string {
+  let a = arg.replace(/(\\*)"/g, '$1$1\\"');
+  a = a.replace(/(\\*)$/, "$1$1");
+  return `"${a}"`.replace(CMD_META, "^$1");
+}
+
+/**
+ * How to start `bin` with `args`. `resolved` is the PATH lookup (with
+ * PATHEXT on Windows). Off Windows, or for a native Windows program, the
+ * program is started directly; a .cmd/.bat shim goes through cmd.exe.
+ */
+export function spawnPlan(bin: string, args: string[], resolved: string | null, platform: NodeJS.Platform = process.platform, comspec = "cmd.exe"): SpawnPlan {
+  if (platform !== "win32") return { file: bin, args };
+  const target = resolved ?? bin;
+  if (!/\.(cmd|bat)$/i.test(target)) return { file: target, args };
+  const line = [target, ...args].map(escapeCmdArg).join(" ");
+  return { file: comspec, args: ["/d", "/s", "/c", `"${line}"`], windowsVerbatimArguments: true };
 }
 
 export class RealRunner implements Runner {
@@ -35,14 +65,16 @@ export class RealRunner implements Runner {
     return null;
   }
 
-  run(bin: string, args: string[], opts: { cwd?: string; input?: string } = {}): Promise<RunResult> {
+  async run(bin: string, args: string[], opts: { cwd?: string; input?: string } = {}): Promise<RunResult> {
+    const win = process.platform === "win32";
+    const plan = spawnPlan(bin, args, win ? await this.which(bin) : null, process.platform, this.env.ComSpec || this.env.COMSPEC || "cmd.exe");
     return new Promise((resolve) => {
-      const child = spawn(bin, args, {
+      const child = spawn(plan.file, plan.args, {
         cwd: opts.cwd,
         env: this.env,
         stdio: ["pipe", "pipe", "pipe"],
-        // .cmd shims (npm, pnpm, code) need a shell on Windows; args are ours, not user input.
-        shell: process.platform === "win32",
+        shell: false,
+        windowsVerbatimArguments: plan.windowsVerbatimArguments,
       });
       let stdout = "";
       let stderr = "";
