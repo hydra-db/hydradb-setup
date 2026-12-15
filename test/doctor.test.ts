@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import path from "node:path";
 import { runDoctor } from "../src/doctor";
-import { explainError } from "../src/api";
+import { explainError, HydraApi } from "../src/api";
 import { resolveCreds, mcpEnv } from "../src/creds";
 import { writeLogin } from "../src/config";
 import { sandbox, write, fakeFetch, KEY } from "./helpers";
@@ -175,4 +175,12 @@ test("doctor honours an explicit base URL over the environment and the saved one
   const r = await runDoctor({ dir: s.dir, env: { ...s.env, HYDRADB_BASE_URL: "https://env.example" }, fetchFn: ff.fn, sleep: async () => undefined, baseFlag: "https://flag.example" });
   assert.equal(r.ok, true, JSON.stringify(r));
   assert.ok(ff.calls.every((c) => c.url.origin === "https://flag.example"), ff.calls.map((c) => c.url.origin).join());
+});
+
+test("a connection that drops while the response body is read is a network error, not a crash", async () => {
+  const broken = async () => new Response(new ReadableStream({ start(c) { c.error(new Error("socket hang up")); } }), { status: 200 });
+  const r = await new HydraApi("https://api.example", KEY, broken).listDatabases();
+  assert.equal(r.ok, false);
+  assert.equal(r.ok ? -1 : r.error.status, 0);
+  assert.match(r.ok ? "" : r.error.explain, /Could not reach HydraDB/);
 });

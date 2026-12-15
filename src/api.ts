@@ -60,12 +60,15 @@ export class HydraApi {
       body = fd;
     }
     let res: Response;
+    let text: string;
     try {
+      // The body is read inside the same guard: a connection can drop (or
+      // time out) after the headers arrived.
       res = await this.fetchFn(url.toString(), { method, headers, body, signal: AbortSignal.timeout(30_000) });
+      text = await res.text();
     } catch (err) {
       return { ok: false, error: { status: 0, message: String((err as Error).message || err), explain: "Could not reach HydraDB. Check your network (and any proxy or firewall that blocks api.hydradb.com)." } };
     }
-    const text = await res.text();
     let parsed: unknown = null;
     try {
       parsed = text ? JSON.parse(text) : null;
