@@ -91,8 +91,12 @@ export async function runInit(o: InitOptions): Promise<InitResult> {
   if (!database) throw new InitError("No database given. Pass --database <name> (the dashboard's prompt includes it).");
   if (!/^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/.test(database)) throw new InitError(`"${database}" is not a valid database name.`);
   const workspaceId = o.workspace || login?.workspace_id;
+  // The login key only works in its own workspace: going on would write
+  // memories into the signed-in workspace while the link names another.
   if (o.workspace && login?.workspace_id && o.workspace !== login.workspace_id) {
-    warnings.push(`You are signed in to workspace ${login.workspace_id}, but the prompt names ${o.workspace}. The key works only in ${login.workspace_id}; run login again and pick ${o.workspace} if that's the one you meant.`);
+    throw new InitError(
+      `You are signed in to workspace ${login.workspace_id}, but this setup is for ${o.workspace}. Nothing was changed. Sign in to that workspace with \`npx -y @hydradb/cli@latest login --workspace ${o.workspace}\`, then run init again.`,
+    );
   }
   const base = resolveBase(o.env, o.baseFlag ?? login?.base_url);
   const shown = (p: string) => display(p, o.home, o.dir);

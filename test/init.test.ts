@@ -153,3 +153,15 @@ test("403 and 429 from the key route stop init with plain words and write no env
     assert.ok(!fs.existsSync(path.join(s.dir, ".env.local")), code);
   }
 });
+
+test("a --workspace other than the signed-in one is refused before any key or file is made", async (t) => {
+  const s = sandbox(); t.after(s.cleanup);
+  signIn(s.env);
+  const ff = fakeFetch({ "POST /cli/keys": () => ({ status: 201, body: { data: { api_key_id: "k1", full_api_key: "hdb_live_K1.x" } } }) });
+  await assert.rejects(
+    runInit({ dir: s.dir, home: s.home, env: s.env, runner: new FakeRunner(), fetchFn: ff.fn, workspace: "ws2", database: "db1" }),
+    (e: Error) => e instanceof InitError && /signed in to workspace ws1/.test(e.message) && /login --workspace ws2/.test(e.message),
+  );
+  assert.equal(ff.calls.length, 0, "no API call");
+  assert.deepEqual(fs.readdirSync(s.dir), [], "no file written");
+});
