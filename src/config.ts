@@ -110,6 +110,13 @@ export function recordProjectKey(env: Env, rec: ProjectKeyRecord): void {
   writeLogin(env, { ...cfg, project_keys: keys });
 }
 
+/** Forget a project key record (after it was revoked). */
+export function forgetProjectKey(env: Env, apiKeyId: string): void {
+  const cfg = readLogin(env);
+  if (!cfg?.project_keys?.some((k) => k.api_key_id === apiKeyId)) return;
+  writeLogin(env, { ...cfg, project_keys: cfg.project_keys.filter((k) => k.api_key_id !== apiKeyId) });
+}
+
 /** "hdb_…3f9a": enough to tell two keys apart, never enough to use one. */
 export function maskKey(key: string | undefined): string {
   if (!key) return "(none)";

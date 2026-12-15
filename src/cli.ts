@@ -1,5 +1,5 @@
 /**
- * Entry point: `npx @hydradb/cli <login|init|doctor|status|mcp|logout>`.
+ * Entry point: `npx @hydradb/cli <login|init|doctor|status|mcp|unlink|logout>`.
  *
  * Output goes to stdout (human text, or JSON with --json). Progress and the
  * sign-in link go to stderr, so `--json` stdout stays parseable for agents.
@@ -15,6 +15,7 @@ import { runMcp } from "./mcp";
 import { resolveCreds } from "./creds";
 import { detectTooling, AGENT_IDS } from "./agents";
 import { readLink } from "./project";
+import { runUnlink } from "./unlink";
 import { RealRunner, type Runner } from "./runner";
 import { HydraApi, type FetchFn } from "./api";
 
@@ -62,6 +63,8 @@ Commands:
   status    Show what's linked here and who is signed in
   mcp       Start the HydraDB MCP server with this folder's key (fallback for agents
             that can't use the hosted server with browser sign-in)
+  unlink    Revoke this folder's own key and remove it from .env.local (the
+            computer stays signed in; other folders keep working)
   logout    Remove the CLI login from this computer (--revoke also revokes the
             folder keys it made, and the login key)
 
@@ -206,6 +209,11 @@ export async function run(argv: string[], io: Io): Promise<number> {
       }
       case "mcp":
         return await runMcp(dir, io.env, io.err);
+      case "unlink": {
+        const r = await runUnlink({ dir, env: io.env, fetchFn: io.fetchFn, baseFlag: str(flags["base-url"]) });
+        emit(r.message, r);
+        return r.ok ? 0 : 1;
+      }
       case "logout": {
         const lg = readLogin(io.env);
         if (!lg) {

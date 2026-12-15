@@ -2,7 +2,7 @@
  * `hydradb doctor`: is the key valid, is the database ready, and does a
  * memory survive a store → recall round trip. Errors come back in plain words.
  */
-import { HydraApi, type FetchFn } from "./api";
+import { HydraApi, type FetchFn, planLimitedMessage } from "./api";
 import { maskKey, type Env } from "./config";
 import { resolveCreds } from "./creds";
 
@@ -62,7 +62,19 @@ export async function runDoctor(o: {
     checks.push({ name: "store", ok: false, detail: ing.error.explain });
     return done(false);
   }
-  const sourceId = ing.data?.results?.[0]?.id ?? ing.data?.results?.[0]?.source_id ?? id;
+  // A refused item comes back inside a 200: with the starter credit spent the
+  // store is refused per item (PLAN_LIMITED). Stop here rather than wait out
+  // the indexing timeout for a memory that was never accepted.
+  const item = ing.data?.results?.[0];
+  if (item?.error_code === "PLAN_LIMITED") {
+    checks.push({ name: "store", ok: false, detail: planLimitedMessage() });
+    return done(false);
+  }
+  if (item?.status === "failed") {
+    checks.push({ name: "store", ok: false, detail: `The memory was refused: ${item.error || item.error_code || "unknown error"}` });
+    return done(false);
+  }
+  const sourceId = item?.id ?? item?.source_id ?? id;
   const deadline = now() + (o.indexTimeoutMs ?? 90_000);
   let indexed = false;
   while (now() < deadline) {

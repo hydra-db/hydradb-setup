@@ -12,6 +12,7 @@
  *
  * Every response is an envelope: read `data`, errors in `error.code`.
  */
+import { BILLING_URL } from "./config";
 
 export type FetchFn = (url: string, init?: RequestInit) => Promise<Response>;
 
@@ -97,7 +98,7 @@ export class HydraApi {
   }
 
   ingestMemory(database: string, collection: string, memory: { id: string; text: string }) {
-    return this.request<{ results?: { id?: string; source_id?: string }[] }>("POST", "/context/ingest", {
+    return this.request<{ results?: { id?: string; source_id?: string; status?: string; error?: string | null; error_code?: string }[] }>("POST", "/context/ingest", {
       form: {
         type: "memory",
         database,
@@ -121,22 +122,60 @@ export class HydraApi {
   }
 }
 
+
+type ErrorBody = {
+  error?: { code?: string; message?: string; details?: Record<string, unknown> } | string;
+  detail?: Record<string, unknown> | string;
+  message?: string;
+  code?: string;
+};
+
+/** The workspace is read-only until it has a plan (starter credit spent or expired). */
+export function planLimitedMessage(upgradeUrl?: string): string {
+  return `Your HydraDB workspace is read-only until you add a plan: ${upgradeUrl || BILLING_URL}`;
+}
+
+function str(v: unknown): string | undefined {
+  return typeof v === "string" && v ? v : undefined;
+}
+
+function num(v: unknown): number | undefined {
+  return typeof v === "number" && Number.isFinite(v) ? v : undefined;
+}
+
+/** "resets at 00:00 (local time)"; the raw value when it isn't a date. */
+export function localResetTime(raw: string | undefined): string | undefined {
+  if (!raw) return undefined;
+  const d = new Date(raw);
+  if (Number.isNaN(d.getTime())) return raw;
+  return d.toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
+}
+
 /** Turn an error response into words a person (or their agent) can act on. */
 export function explainError(status: number, body: unknown, raw = ""): ApiError {
-  const b = (body ?? {}) as { error?: { code?: string; message?: string } | string; detail?: unknown; message?: string; code?: string };
+  const b = (body && typeof body === "object" ? body : {}) as ErrorBody;
   const errObj = typeof b.error === "object" && b.error ? b.error : undefined;
-  const code = errObj?.code ?? b.code;
+  // The server's details ride in `detail` (the envelope); older or apierr-shaped
+  // replies carry them in `error.details`.
+  const detail = (typeof b.detail === "object" && b.detail ? b.detail : undefined) ?? errObj?.details ?? {};
+  const code = errObj?.code ?? str(detail.error_code) ?? b.code;
   const message = errObj?.message ?? (typeof b.error === "string" ? b.error : undefined) ?? b.message ?? (raw.slice(0, 300) || `HTTP ${status}`);
+  const upgradeUrl = str(detail.upgrade_url) ?? str(errObj?.details?.upgrade_url);
+  const link = upgradeUrl || BILLING_URL;
   let explain: string;
   if (status === 401) explain = "The API key was refused. It may have been revoked: run `npx -y @hydradb/cli@latest login` again.";
   else if (status === 403) explain = "This key is not allowed to do that in this workspace (for example a read-only member's key).";
-  else if (status === 402 && code === "PLAN_LIMITED")
-    explain = "Your workspace is in limited mode (the starter credit is used up or has expired): reads still work, new memories and uploads don't. Upgrade at https://dashboard.hydradb.com/billing.";
-  else if (status === 402 && code === "DAILY_READ_LIMIT")
-    explain = "Your workspace used today's searches. They reset at midnight UTC, or upgrade at https://dashboard.hydradb.com/billing.";
-  else if (status === 402 && code === "DAILY_LIMIT")
-    explain = "Your workspace hit a daily limit of the starter credit. It resets at midnight UTC, or upgrade at https://dashboard.hydradb.com/billing.";
-  else if (status === 402) explain = "Your plan does not allow this right now. See https://dashboard.hydradb.com/billing.";
+  else if (status === 402 && code === "PLAN_LIMITED") explain = planLimitedMessage(upgradeUrl);
+  else if (status === 402 && (code === "DAILY_READ_LIMIT" || code === "DAILY_LIMIT")) {
+    const counter = str(detail.counter) ?? (code === "DAILY_READ_LIMIT" ? "reads" : "usage");
+    const used = num(detail.used);
+    const limit = num(detail.limit);
+    const resets = localResetTime(str(detail.resets_at));
+    const count = used !== undefined && limit !== undefined ? ` (${used}/${limit})` : "";
+    explain = `Daily ${counter} limit reached${count}; resets at ${resets ?? "midnight UTC"}. Upgrade to remove the limit: ${link}`;
+  } else if (status === 402 && code === "FREE_PLAN_DEPRECATED")
+    explain = `This workspace is on the old Free plan, which has ended. Choose a plan to keep using HydraDB: ${link}`;
+  else if (status === 402) explain = `Your plan does not allow this right now. See ${link}`;
   else if (status === 404) explain = "Not found: the database name may be wrong, or it was deleted. Check it on https://dashboard.hydradb.com/databases.";
   else if (status === 429) explain = "Too many requests right now. Wait a minute and try again.";
   else if (status >= 500) explain = "HydraDB had a problem on its side. Try again in a minute.";

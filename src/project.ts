@@ -153,6 +153,18 @@ export function upsertEnvFile(file: string, vars: EnvLine[], force = false): Env
   return { action, added, kept, replaced };
 }
 
+/** Remove every `KEY=` line for one variable; other lines and line endings stay. */
+export function removeEnvVar(file: string, key: string): Action {
+  const before = readText(file);
+  if (before === null) return "unchanged";
+  const eol = eolOf(before);
+  const re = new RegExp(`^\\s*(?:export\\s+)?${key}\\s*=`);
+  const lines = before.split(/\r?\n/);
+  const kept = lines.filter((l) => !re.test(l));
+  if (kept.length === lines.length) return "unchanged";
+  return writeIfChanged(file, kept.join(eol), 0o600);
+}
+
 // ---------------------------------------------------------------- .gitignore
 
 export function ensureGitignore(dir: string, entries: string[]): { action: Action; added: string[] } {

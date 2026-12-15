@@ -1,0 +1,90 @@
+/**
+ * `hydradb unlink`: revoke this folder's own key and take it out of the
+ * folder's env file. The computer stays signed in and every other folder keeps
+ * working.
+ *
+ * Revoking needs the CLI sign-in (DELETE /cli/keys/{id} is signed with it),
+ * and the API only lets a sign-in revoke the folder keys it made. So:
+ *   - not signed in → nothing changes; say how to sign in or use the dashboard;
+ *   - the folder holds the sign-in key itself (init's fallback while the
+ *     server had folder keys switched off) → remove it from the folder, but do
+ *     not revoke it: that would sign the whole computer out;
+ *   - the server refuses (404: made by another sign-in) → nothing changes,
+ *     unless this sign-in's own records say it made that key, which means it
+ *     was already revoked;
+ *   - revoked → remove the line, forget the record.
+ * The key is never printed.
+ */
+import path from "node:path";
+import { HydraApi, type FetchFn } from "./api";
+import { baseUrl as resolveBase, forgetProjectKey, keyIdOf, readLogin, type Env } from "./config";
+import { readText } from "./fsutil";
+import { parseDotenv, removeEnvVar } from "./project";
+
+export type UnlinkResult = {
+  ok: boolean;
+  /** "revoked" | "already-revoked" | "login-key-removed" | "no-key" | "refused" | "not-signed-in" */
+  outcome: string;
+  env_file?: string;
+  label?: string;
+  message: string;
+};
+
+const ENV_FILES = [".env.local", ".env"] as const;
+
+export async function runUnlink(o: { dir: string; env: Env; fetchFn: FetchFn; baseFlag?: string }): Promise<UnlinkResult> {
+  const found = ENV_FILES.map((name) => ({ name, key: parseDotenv(readText(path.join(o.dir, name)) ?? "").HYDRADB_API_KEY?.trim() })).find((f) => f.key);
+  if (!found?.key) {
+    return { ok: true, outcome: "no-key", message: "This folder has no HydraDB key in .env.local or .env. Nothing to unlink." };
+  }
+  const file = path.join(o.dir, found.name);
+  const lg = readLogin(o.env);
+  if (!lg) {
+    return {
+      ok: false,
+      outcome: "not-signed-in",
+      env_file: found.name,
+      message: "Revoking this folder's key needs the CLI sign-in on this computer. Run `npx -y @hydradb/cli@latest login`, then unlink again, or revoke the key in the dashboard under API keys.",
+    };
+  }
+  const folder = path.resolve(o.dir);
+  const record = (lg.project_keys ?? []).find((k) => k.folder === folder);
+  if (found.key === lg.api_key) {
+    removeEnvVar(file, "HYDRADB_API_KEY");
+    if (record) forgetProjectKey(o.env, record.api_key_id);
+    return {
+      ok: true,
+      outcome: "login-key-removed",
+      env_file: found.name,
+      message: `Removed HYDRADB_API_KEY from ${found.name}. It was this computer's sign-in key, not a folder key, so it was not revoked (that would sign the computer out). Use \`logout --revoke\` for that.`,
+    };
+  }
+  const id = keyIdOf(found.key);
+  if (!id) {
+    return { ok: false, outcome: "refused", env_file: found.name, message: `The HYDRADB_API_KEY in ${found.name} doesn't look like a HydraDB key. Nothing changed.` };
+  }
+  const label = record?.api_key_id === id ? record.label : undefined;
+  const api = new HydraApi(resolveBase(o.env, o.baseFlag ?? lg.base_url), lg.api_key, o.fetchFn);
+  const r = await api.revokeKey(id);
+  if (r.ok || (r.error.status === 404 && record?.api_key_id === id)) {
+    removeEnvVar(file, "HYDRADB_API_KEY");
+    forgetProjectKey(o.env, id);
+    const already = !r.ok;
+    return {
+      ok: true,
+      outcome: already ? "already-revoked" : "revoked",
+      env_file: found.name,
+      label,
+      message: `${already ? "This folder's key was already revoked" : `Revoked this folder's key${label ? ` "${label}"` : ""}`} and removed it from ${found.name}. Run \`npx -y @hydradb/cli@latest init\` to give the folder a new one.`,
+    };
+  }
+  if (r.error.status === 404) {
+    return {
+      ok: false,
+      outcome: "refused",
+      env_file: found.name,
+      message: `This computer's sign-in didn't make this folder's key (it may come from another computer or the dashboard), so it can't revoke it. Revoke it in the dashboard under API keys. Nothing changed.`,
+    };
+  }
+  return { ok: false, outcome: "refused", env_file: found.name, message: `Couldn't revoke this folder's key: ${r.error.explain} Nothing changed.` };
+}

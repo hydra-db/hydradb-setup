@@ -39,7 +39,7 @@ test("doctor: 401 says to log in again", async (t) => {
   assert.match(r.checks[0]!.detail, /@hydradb\/cli@latest login/);
 });
 
-for (const [code, words] of [["PLAN_LIMITED", /limited mode/], ["DAILY_READ_LIMIT", /today's searches/], ["DAILY_LIMIT", /daily limit/]] as const) {
+for (const [code, words] of [["PLAN_LIMITED", /read-only until you add a plan/], ["DAILY_READ_LIMIT", /Daily reads limit reached/], ["DAILY_LIMIT", /Daily usage limit reached/], ["FREE_PLAN_DEPRECATED", /old Free plan/]] as const) {
   test(`doctor: 402 ${code} is explained with the billing link`, async (t) => {
     const s = sandbox(); t.after(s.cleanup);
     const r = await runDoctor({ dir: s.dir, env: env(s), fetchFn: happy({ "POST /context/ingest": () => ({ status: 402, body: { success: false, error: { code, message: "x" } } }) }).fn });
@@ -49,6 +49,42 @@ for (const [code, words] of [["PLAN_LIMITED", /limited mode/], ["DAILY_READ_LIMI
     assert.match(store.detail, /dashboard\.hydradb\.com\/billing/);
   });
 }
+
+test("explainError uses the server's upgrade_url, and the code from detail.error_code", () => {
+  const e = explainError(402, { success: false, error: { message: "x" }, detail: { error_code: "PLAN_LIMITED", upgrade_url: "https://dashboard.hydradb.com/upgrade?ws=1" } });
+  assert.equal(e.code, "PLAN_LIMITED");
+  assert.equal(e.explain, "Your HydraDB workspace is read-only until you add a plan: https://dashboard.hydradb.com/upgrade?ws=1");
+  const f = explainError(402, { error: { code: "FREE_PLAN_DEPRECATED" }, detail: { upgrade_url: "https://u.test/up" } });
+  assert.match(f.explain, /https:\/\/u\.test\/up/);
+});
+
+test("explainError: daily limit shows counter, used/limit and the local reset time, from detail or error.details", () => {
+  const resets = "2026-12-16T00:00:00Z";
+  const local = new Date(resets).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
+  const d = explainError(402, { error: { code: "DAILY_LIMIT" }, detail: { counter: "queries", used: 100, limit: 100, resets_at: resets, upgrade_url: "https://u.test/up" } });
+  assert.equal(d.explain, `Daily queries limit reached (100/100); resets at ${local}. Upgrade to remove the limit: https://u.test/up`);
+  const r = explainError(402, { error: { code: "DAILY_READ_LIMIT", details: { counter: "reads", used: 50, limit: 50, resets_at: resets } } });
+  assert.match(r.explain, new RegExp(`^Daily reads limit reached \\(50/50\\); resets at ${local.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`));
+  assert.match(r.explain, /dashboard\.hydradb\.com\/billing/);
+});
+
+test("doctor: a store refused per item with PLAN_LIMITED stops at once, without polling", async (t) => {
+  const s = sandbox(); t.after(s.cleanup);
+  const ff = happy({ "POST /context/ingest": () => ok({ results: [{ id: "hydradb_setup_check", status: "failed", error: "starter credit used up", error_code: "PLAN_LIMITED" }] }) });
+  let slept = 0;
+  const r = await runDoctor({ dir: s.dir, env: env(s), fetchFn: ff.fn, sleep: async () => { slept++; } });
+  const store = r.checks.find((c) => c.name === "store")!;
+  assert.equal(r.ok, false);
+  assert.match(store.detail, /read-only until you add a plan: https:\/\/dashboard\.hydradb\.com\/billing/);
+  assert.equal(slept, 0);
+  assert.equal(ff.calls.filter((c) => c.url.pathname === "/context/status").length, 0);
+});
+
+test("doctor: any other per-item refusal is reported, not waited out", async (t) => {
+  const s = sandbox(); t.after(s.cleanup);
+  const r = await runDoctor({ dir: s.dir, env: env(s), fetchFn: happy({ "POST /context/ingest": () => ok({ results: [{ id: "x", status: "failed", error: "too large", error_code: "INVALID_INPUT" }] }) }).fn, sleep: async () => undefined });
+  assert.match(r.checks.find((c) => c.name === "store")!.detail, /refused: too large/);
+});
 
 test("doctor: unknown database (404) and a database still provisioning", async (t) => {
   const s = sandbox(); t.after(s.cleanup);
