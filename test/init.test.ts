@@ -180,3 +180,26 @@ test("API URL order is --base-url, then HYDRADB_BASE_URL, then the saved login's
     assert.ok(ff.calls.length && ff.calls.every((c) => c.url.origin === want), `${flag}/${envBase}: ${ff.calls.map((c) => c.url.origin).join()}`);
   }
 });
+
+test("init --force rotates the folder key: the old one is revoked, or kept on record when that fails", async (t) => {
+  const s = sandbox(); t.after(s.cleanup);
+  signIn(s.env);
+  let n = 0;
+  const deletes: string[] = [];
+  let revokeStatus = 200;
+  const ff = fakeFetch({
+    "GET /databases/status": () => ({ status: 200, body: { data: { infra: { ready_for_ingestion: true } } } }),
+    "POST /cli/keys": () => { n++; return { status: 201, body: { data: { api_key_id: `hdb_live_P${n}`, full_api_key: `hdb_live_P${n}.s${n}`, label: "app on mbp", created_at: "t" } } }; },
+    "DELETE /cli/keys/hdb_live_P1": (u) => { deletes.push(u.pathname); return { status: revokeStatus, body: {} }; },
+    "DELETE /cli/keys/hdb_live_P2": (u) => { deletes.push(u.pathname); return { status: revokeStatus, body: {} }; },
+  });
+  const go = () => runInit({ dir: s.dir, home: s.home, env: s.env, runner: new FakeRunner(), fetchFn: ff.fn, database: "db1", noSdk: true, device: "mbp", force: true });
+  await go();
+  await go();
+  assert.deepEqual(deletes, ["/cli/keys/hdb_live_P1"]);
+  assert.deepEqual(readLogin(s.env)!.project_keys!.map((k) => k.api_key_id), ["hdb_live_P2"]);
+  revokeStatus = 500;
+  const r = await go();
+  assert.deepEqual(readLogin(s.env)!.project_keys!.map((k) => k.api_key_id), ["hdb_live_P2", "hdb_live_P3"], "the live old key stays on record");
+  assert.match(r.warnings.join(" "), /previous key .* still works/);
+});

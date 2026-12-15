@@ -11,7 +11,7 @@ import crypto from "node:crypto";
 import http from "node:http";
 import os from "node:os";
 import type { AddressInfo } from "node:net";
-import { baseUrl, dashboardUrl, sanitizeDeviceName, writeLogin, type Env, type LoginConfig } from "./config";
+import { baseUrl, dashboardUrl, readLogin, sameOrigin, sanitizeDeviceName, saveNewLogin, type Env, type LoginConfig } from "./config";
 import type { FetchFn } from "./api";
 import type { Runner } from "./runner";
 
@@ -202,6 +202,8 @@ export type LoginOptions = {
   workspaceId?: string;
   database?: string;
   noBrowser?: boolean;
+  /** Sign in again even when this computer is already signed in to that server and workspace. */
+  force?: boolean;
   timeoutMs?: number;
   startPort?: number;
   /** Hook for tests: called with the authorize URL once the server listens. */
@@ -211,6 +213,12 @@ export type LoginOptions = {
 export async function login(o: LoginOptions): Promise<LoginConfig> {
   const dashboard = dashboardUrl(o.env, o.dashboardFlag);
   const resource = baseUrl(o.env, o.baseFlag);
+  // One sign-in per computer: reuse it rather than mint another login key.
+  const saved = readLogin(o.env);
+  if (saved && !o.force && sameOrigin(saved.base_url, resource) && (!o.workspaceId || o.workspaceId === saved.workspace_id)) {
+    o.log(`Already signed in${saved.email ? ` as ${saved.email}` : ""}${saved.workspace_name ? ` (${saved.workspace_name})` : ""}. Pass --force to sign in again.`);
+    return saved;
+  }
   const { verifier, challenge } = pkcePair();
   const state = crypto.randomBytes(16).toString("base64url");
   const lb = await startLoopback({ state, timeoutMs: o.timeoutMs ?? 5 * 60_000, startPort: o.startPort });
@@ -250,6 +258,6 @@ export async function login(o: LoginOptions): Promise<LoginConfig> {
     email: tok.user_email,
     created_at: new Date().toISOString(),
   };
-  writeLogin(o.env, cfg);
-  return cfg;
+  saveNewLogin(o.env, cfg);
+  return readLogin(o.env) ?? cfg;
 }

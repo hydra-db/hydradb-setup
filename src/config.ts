@@ -30,7 +30,16 @@ export type LoginConfig = {
   created_at: string;
   /** Keys `init` made for project folders with this login. Never the secret. */
   project_keys?: ProjectKeyRecord[];
+  /**
+   * Earlier sign-ins on this computer that may still hold live keys. Each
+   * keeps its own key, because the API only lets a sign-in revoke the folder
+   * keys it made; `logout --revoke` works through all of them.
+   */
+  previous?: SignIn[];
 };
+
+/** One sign-in: the current login, or an earlier one kept in `previous`. */
+export type SignIn = Omit<LoginConfig, "previous">;
 
 export type ProjectKeyRecord = {
   api_key_id: string;
@@ -103,12 +112,34 @@ export function writeLogin(env: Env, cfg: LoginConfig): void {
   writeAtomic(configFile(env), JSON.stringify(cfg, null, 2) + "\n", 0o600);
 }
 
-export function deleteLogin(env: Env): boolean {
+/** The current sign-in first, then the earlier ones. */
+export function signIns(cfg: LoginConfig | null): SignIn[] {
+  if (!cfg) return [];
+  const { previous, ...current } = cfg;
+  return [current, ...(previous ?? [])];
+}
+
+/**
+ * Save a fresh sign-in. The one it replaces moves to `previous` (with its
+ * folder-key records) instead of being dropped, so its keys can still be
+ * listed and revoked.
+ */
+export function saveNewLogin(env: Env, cfg: LoginConfig): void {
+  const old = readLogin(env);
+  const keep = signIns(old).filter((s) => s.api_key !== cfg.api_key && (s.project_keys?.length || s.api_key));
+  const { previous: _ignored, ...fresh } = cfg;
+  writeLogin(env, keep.length ? { ...fresh, previous: keep } : fresh);
+}
+
+/** Remove the login file. `removed: false` without an error means there was none. */
+export function deleteLogin(env: Env): { removed: boolean; error?: string } {
   try {
     fs.unlinkSync(configFile(env));
-    return true;
-  } catch {
-    return false;
+    return { removed: true };
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException).code;
+    if (code === "ENOENT") return { removed: false };
+    return { removed: false, error: `${code ?? "error"}: ${(err as Error).message}` };
   }
 }
 
@@ -118,20 +149,25 @@ export function keyIdOf(key: string): string | null {
   return i > 0 ? key.slice(0, i) : null;
 }
 
-/** Remember a project key this login made (id and label only). Keeps one record per folder. */
+/**
+ * Remember a project key this login made (id and label only). An older
+ * record for the same folder stays until its key is revoked: forgetting it
+ * would leave a live key nobody can find.
+ */
 export function recordProjectKey(env: Env, rec: ProjectKeyRecord): void {
   const cfg = readLogin(env);
   if (!cfg) return;
-  const keys = (cfg.project_keys ?? []).filter((k) => k.folder !== rec.folder && k.api_key_id !== rec.api_key_id);
+  const keys = (cfg.project_keys ?? []).filter((k) => k.api_key_id !== rec.api_key_id);
   keys.push(rec);
   writeLogin(env, { ...cfg, project_keys: keys });
 }
 
-/** Forget a project key record (after it was revoked). */
+/** Forget a project key record (after it was revoked), in whichever sign-in holds it. */
 export function forgetProjectKey(env: Env, apiKeyId: string): void {
   const cfg = readLogin(env);
-  if (!cfg?.project_keys?.some((k) => k.api_key_id === apiKeyId)) return;
-  writeLogin(env, { ...cfg, project_keys: cfg.project_keys.filter((k) => k.api_key_id !== apiKeyId) });
+  if (!signIns(cfg).some((s) => s.project_keys?.some((k) => k.api_key_id === apiKeyId))) return;
+  const drop = (keys?: ProjectKeyRecord[]) => keys?.filter((k) => k.api_key_id !== apiKeyId);
+  writeLogin(env, { ...cfg!, project_keys: drop(cfg!.project_keys), ...(cfg!.previous ? { previous: cfg!.previous.map((s) => ({ ...s, project_keys: drop(s.project_keys) })) } : {}) });
 }
 
 /** "hdb_…3f9a": enough to tell two keys apart, never enough to use one. */

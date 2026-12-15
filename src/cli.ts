@@ -6,7 +6,7 @@
  * No command ever prints an API key.
  */
 import path from "node:path";
-import { apiBase, deleteLogin, homeDir, keyIdOf, maskKey, readLogin, configFile, type Env } from "./config";
+import { apiBase, deleteLogin, homeDir, keyIdOf, maskKey, readLogin, configFile, signIns, writeLogin, type Env, type ProjectKeyRecord, type SignIn } from "./config";
 import { display } from "./fsutil";
 import { login } from "./login";
 import { formatInit, InitError, runInit } from "./init";
@@ -77,7 +77,8 @@ Options:
   --key-from-env        init: cloud agents; use HYDRADB_API_KEY from the environment, write no key
   --no-sdk              init: don't install the SDK
   --dir <path>          init/doctor/status: project folder (default: current folder)
-  --force               init: allow $HOME, replace existing values
+  --force               init: allow $HOME, replace existing values (and rotate this
+                        folder's key); login: sign in again even if already signed in
   --no-browser          login: only print the sign-in link
   --timeout <seconds>   login: how long to wait for approval (default 300)
   --dashboard-url <u>   override https://dashboard.hydradb.com
@@ -118,8 +119,9 @@ export async function run(argv: string[], io: Io): Promise<number> {
   const dir = path.resolve(io.cwd, str(flags.dir) ?? ".");
   const home = homeDir(io.env);
   const timeoutS = Number(str(flags.timeout) ?? 300);
-  const doLogin = () =>
+  const doLogin = (force = false) =>
     login({
+      force,
       env: io.env,
       fetchFn: io.fetchFn,
       runner: io.runner,
@@ -135,7 +137,7 @@ export async function run(argv: string[], io: Io): Promise<number> {
   try {
     switch (cmd) {
       case "login": {
-        const cfg = await doLogin();
+        const cfg = await doLogin(flags.force === true);
         emit(`Signed in${cfg.email ? ` as ${cfg.email}` : ""}${cfg.workspace_name ? ` (${cfg.workspace_name})` : ""}. Saved to ${display(configFile(io.env), home, dir)} (key not displayed).`, {
           ok: true,
           email: cfg.email,
@@ -192,7 +194,7 @@ export async function run(argv: string[], io: Io): Promise<number> {
           key_withheld: c.blocked,
           base_url: c.baseUrl,
           agents: tooling,
-          project_keys: (lg?.project_keys ?? []).map((k) => ({ api_key_id: k.api_key_id, label: k.label, folder: display(k.folder, home, dir), created_at: k.created_at })),
+          project_keys: signIns(lg).flatMap((si) => si.project_keys ?? []).map((k) => ({ api_key_id: k.api_key_id, label: k.label, folder: display(k.folder, home, dir), created_at: k.created_at })),
         };
         emit(
           [
@@ -221,30 +223,51 @@ export async function run(argv: string[], io: Io): Promise<number> {
           emit("Not signed in.", { ok: true, removed: false, revoked: [] });
           return 0;
         }
-        const keys = lg.project_keys ?? [];
+        const all = signIns(lg);
+        const keys = all.flatMap((si) => si.project_keys ?? []);
         const lines: string[] = [];
         const revoked: { api_key_id: string; label: string; ok: boolean; error?: string }[] = [];
-        let failed = false;
         if (flags.revoke === true) {
-          const api = new HydraApi(apiBase(io.env, str(flags["base-url"]), lg), lg.api_key, io.fetchFn);
-          // Folder keys first: they can only be revoked with the login key.
-          for (const k of keys) {
-            const r = await api.revokeKey(k.api_key_id);
-            const ok = r.ok || r.error.status === 404;
-            revoked.push({ api_key_id: k.api_key_id, label: k.label, ok, error: r.ok ? undefined : r.error.explain });
-            lines.push(`${ok ? "✓" : "✗"} revoked "${k.label}"${ok ? "" : `: ${r.ok ? "" : r.error.explain}`}`);
-            if (!ok) failed = true;
-          }
-          const selfId = keyIdOf(lg.api_key);
-          if (selfId) {
+          // Each sign-in revokes its own folder keys, then itself. A sign-in
+          // whose folder keys aren't all revoked keeps its key (the only way to
+          // revoke them later) and stays saved, so the command can be rerun.
+          const left: SignIn[] = [];
+          for (const si of all) {
+            const api = new HydraApi(apiBase(io.env, str(flags["base-url"]), si), si.api_key, io.fetchFn);
+            const live: ProjectKeyRecord[] = [];
+            for (const k of si.project_keys ?? []) {
+              const r = await api.revokeKey(k.api_key_id);
+              const ok = r.ok || r.error.status === 404;
+              revoked.push({ api_key_id: k.api_key_id, label: k.label, ok, error: r.ok ? undefined : r.error.explain });
+              lines.push(`${ok ? "✓" : "✗"} revoked "${k.label}"${ok ? "" : `: ${r.ok ? "" : r.error.explain}`}`);
+              if (!ok) live.push(k);
+            }
+            if (live.length) {
+              left.push({ ...si, project_keys: live });
+              continue;
+            }
+            const selfId = keyIdOf(si.api_key);
+            if (!selfId) continue;
             const r = await api.revokeKey(selfId);
             const ok = r.ok || r.error.status === 404;
             revoked.push({ api_key_id: selfId, label: "HydraDB CLI login", ok, error: r.ok ? undefined : r.error.explain });
-            lines.push(`${ok ? "✓" : "✗"} revoked the login key${ok ? "" : `: ${r.ok ? "" : r.error.explain}`}`);
-            if (!ok) failed = true;
+            lines.push(`${ok ? "✓" : "✗"} revoked the ${si === all[0] ? "" : "earlier "}login key${ok ? "" : `: ${r.ok ? "" : r.error.explain}`}`);
+            if (!ok) left.push({ ...si, project_keys: [] });
+          }
+          if (left.length) {
+            const [first, ...rest] = left;
+            writeLogin(io.env, rest.length ? { ...first!, previous: rest } : first!);
+            lines.push("", "Still signed in on this computer, so the keys above that failed can be revoked: run `npx -y @hydradb/cli@latest logout --revoke` again.");
+            emit(lines.join("\n"), { ok: false, removed: false, revoked, project_keys: left.flatMap((si) => si.project_keys ?? []).map((k) => ({ api_key_id: k.api_key_id, label: k.label, folder: k.folder })) });
+            return 1;
           }
         }
-        const removed = deleteLogin(io.env);
+        const del = deleteLogin(io.env);
+        if (del.error) {
+          lines.push(`Could not remove ${display(configFile(io.env), home, dir)} (${del.error}). You are still signed in on this computer; delete that file yourself.`);
+          emit(lines.join("\n"), { ok: false, removed: false, error: del.error, revoked });
+          return 1;
+        }
         lines.push("Signed out on this computer.");
         if (flags.revoke !== true) {
           if (keys.length) {
@@ -254,8 +277,8 @@ export async function run(argv: string[], io: Io): Promise<number> {
           }
           lines.push("The login key itself stays valid until you revoke it under API keys → MCP sessions (\"HydraDB CLI\").");
         }
-        emit(lines.join("\n"), { ok: !failed, removed, revoked, project_keys: keys.map((k) => ({ api_key_id: k.api_key_id, label: k.label, folder: k.folder })) });
-        return failed ? 1 : 0;
+        emit(lines.join("\n"), { ok: true, removed: del.removed, revoked, project_keys: keys.map((k) => ({ api_key_id: k.api_key_id, label: k.label, folder: k.folder })) });
+        return 0;
       }
       default:
         return fail(`unknown command "${cmd}". Run \`npx @hydradb/cli --help\`.`);

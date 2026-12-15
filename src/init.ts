@@ -6,7 +6,7 @@
 import path from "node:path";
 import fs from "node:fs";
 import os from "node:os";
-import { apiBase, keyIdOf, readLogin, recordProjectKey, sanitizeDeviceName, type Env, type LoginConfig } from "./config";
+import { apiBase, forgetProjectKey, keyIdOf, readLogin, recordProjectKey, signIns, sanitizeDeviceName, type Env, type LoginConfig } from "./config";
 import { display, type Change } from "./fsutil";
 import { HydraApi, type FetchFn } from "./api";
 import { applyPlan, isAgentId, plan, type AgentId } from "./agents";
@@ -128,6 +128,15 @@ export async function runInit(o: InitOptions): Promise<InitResult> {
           folder: path.resolve(o.dir),
           created_at: made.data.created_at || new Date().toISOString(),
         });
+        // The folder's earlier keys are replaced: revoke them (each with the
+        // sign-in that made it). One that can't be revoked stays on record.
+        for (const si of signIns(readLogin(o.env))) {
+          for (const old of (si.project_keys ?? []).filter((k) => k.folder === path.resolve(o.dir) && k.api_key_id !== made.data!.api_key_id)) {
+            const r = await new HydraApi(apiBase(o.env, o.baseFlag, si), si.api_key, o.fetchFn).revokeKey(old.api_key_id);
+            if (r.ok || r.error.status === 404) forgetProjectKey(o.env, old.api_key_id);
+            else warnings.push(`The previous key for this folder ("${old.label}") still works: it couldn't be revoked (${r.error.explain}). Revoke it in the dashboard under API keys, or with \`logout --revoke\`.`);
+          }
+        }
       } else if (!made.ok && made.error.status === 404) {
         warnings.push("This HydraDB server can't make a key per folder yet, so this folder uses your login key.");
         if (existing) keySource = "existing";

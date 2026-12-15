@@ -4,7 +4,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import http from "node:http";
 import { buildAuthorizeUrl, exchangeCode, login, pkcePair, startLoopback, CLIENT_ID } from "../src/login";
-import { configFile, readLogin } from "../src/config";
+import { configFile, readLogin, saveNewLogin, writeLogin } from "../src/config";
 import { FakeRunner } from "../src/runner";
 import { sandbox, fakeFetch, KEY } from "./helpers";
 
@@ -103,4 +103,29 @@ test("login end to end: prints the URL, receives the code, verifies PKCE at the 
     assert.equal(fs.statSync(configFile(s.env)).mode & 0o777, 0o600);
     assert.equal(fs.statSync(s.env.HYDRADB_CONFIG_DIR!).mode & 0o777, 0o700);
   }
+});
+
+test("login reuses a saved sign-in for the same server and workspace; --force or another workspace signs in again", async (t) => {
+  const s = sandbox(); t.after(s.cleanup);
+  writeLogin(s.env, { version: 1, api_key: KEY, api_key_source: "cli", base_url: "https://api.hydradb.com", dashboard_url: "https://d.example", workspace_id: "ws1", created_at: "x", project_keys: [{ api_key_id: "hdb_live_A1", label: "app", folder: "/a", created_at: "x" }] });
+  let urls = 0;
+  const logs: string[] = [];
+  const cfg = await login({ env: s.env, fetchFn: fakeFetch({}).fn, runner: new FakeRunner([]), log: (l) => logs.push(l), noBrowser: true, timeoutMs: 200, workspaceId: "ws1", onUrl: () => urls++ });
+  assert.equal(cfg.api_key, KEY);
+  assert.equal(urls, 0, "no browser round trip");
+  assert.match(logs.join("\n"), /Already signed in/);
+  await assert.rejects(login({ env: s.env, fetchFn: fakeFetch({}).fn, runner: new FakeRunner([]), log: () => {}, noBrowser: true, timeoutMs: 200, workspaceId: "ws2", onUrl: () => urls++ }));
+  assert.equal(urls, 1, "another workspace starts a real sign-in");
+  await assert.rejects(login({ env: s.env, fetchFn: fakeFetch({}).fn, runner: new FakeRunner([]), log: () => {}, noBrowser: true, timeoutMs: 200, force: true, onUrl: () => urls++ }));
+  assert.equal(urls, 2, "--force starts a real sign-in");
+});
+
+test("a new sign-in keeps the earlier one (its key and folder-key records) for logout --revoke", (t) => {
+  const s = sandbox(); t.after(s.cleanup);
+  writeLogin(s.env, { version: 1, api_key: KEY, api_key_source: "cli", base_url: "https://api.hydradb.com", dashboard_url: "https://d", created_at: "x", project_keys: [{ api_key_id: "hdb_live_A1", label: "app", folder: "/a", created_at: "x" }] });
+  saveNewLogin(s.env, { version: 1, api_key: "hdb_live_N.x", api_key_source: "cli", base_url: "https://api.hydradb.com", dashboard_url: "https://d", created_at: "y" });
+  const lg = readLogin(s.env)!;
+  assert.equal(lg.api_key, "hdb_live_N.x");
+  assert.equal(lg.previous?.[0]?.api_key, KEY);
+  assert.deepEqual(lg.previous?.[0]?.project_keys?.map((k) => k.api_key_id), ["hdb_live_A1"]);
 });

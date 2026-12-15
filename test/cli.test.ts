@@ -2,7 +2,8 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import path from "node:path";
 import { parseArgs, run } from "../src/cli";
-import { writeLogin } from "../src/config";
+import { readLogin, saveNewLogin, writeLogin } from "../src/config";
+import fs from "node:fs";
 import { FakeRunner } from "../src/runner";
 import { sandbox, fakeFetch, KEY, write } from "./helpers";
 
@@ -126,7 +127,7 @@ test("logout --revoke: revokes each folder key, then the login key, then deletes
   assert.ok(!h.out.join("").includes(KEY));
 });
 
-test("logout --revoke reports a failure and exits 1, but still signs out", async (t) => {
+test("logout --revoke: a folder key that fails to revoke keeps the login (and that record) so the command can be retried", async (t) => {
   const s = sandbox(); t.after(s.cleanup);
   signedInWithFolderKeys(s);
   const ff = fakeFetch({
@@ -137,9 +138,47 @@ test("logout --revoke reports a failure and exits 1, but still signs out", async
   assert.equal(await run(["logout", "--revoke"], h.io), 1);
   assert.match(h.out.join(""), /✗ revoked "app on mbp"/);
   assert.match(h.out.join(""), /✓ revoked "other on mbp"/, "404 = already gone");
-  const h2 = io(s);
-  await run(["status", "--json"], h2.io);
-  assert.equal(JSON.parse(h2.out.join("")).signed_in, false);
+  assert.match(h.out.join(""), /still signed in/i);
+  assert.ok(!ff.calls.some((c) => c.url.pathname === "/cli/keys/hdb_live_TESTKEY000"), "login key not revoked while a folder key is live");
+  const lg = readLogin(s.env)!;
+  assert.equal(lg.api_key, KEY);
+  assert.deepEqual(lg.project_keys?.map((k) => k.api_key_id), ["hdb_live_A1"]);
+  // The retry finishes the job.
+  const ok = fakeFetch({ "DELETE /cli/keys/hdb_live_A1": () => ({ status: 200, body: {} }), "DELETE /cli/keys/hdb_live_TESTKEY000": () => ({ status: 200, body: {} }) });
+  assert.equal(await run(["logout", "--revoke"], io(s, ok.fn).io), 0);
+  assert.equal(readLogin(s.env), null);
+});
+
+test("logout reports a login file it could not delete, and exits 1", { skip: process.platform === "win32" || process.getuid?.() === 0 }, async (t) => {
+  const s = sandbox(); t.after(() => { fs.chmodSync(s.env.HYDRADB_CONFIG_DIR!, 0o700); s.cleanup(); });
+  signedInWithFolderKeys(s);
+  fs.chmodSync(s.env.HYDRADB_CONFIG_DIR!, 0o500);
+  const h = io(s);
+  assert.equal(await run(["logout"], h.io), 1);
+  assert.doesNotMatch(h.out.join("") + h.err.join(""), /Signed out/);
+  assert.match(h.out.join("") + h.err.join(""), /could not remove/i);
+});
+
+test("signing in again keeps the earlier sign-in's folder keys and key, so logout --revoke still revokes them with it", async (t) => {
+  const s = sandbox(); t.after(s.cleanup);
+  signedInWithFolderKeys(s);
+  const OTHER = "hdb_live_NEWLOGIN.othersecret";
+  saveNewLogin(s.env, { version: 1, api_key: OTHER, api_key_source: "cli", base_url: "https://api.hydradb.com", dashboard_url: "https://d", workspace_id: "ws2", created_at: "y" });
+  const h = io(s);
+  await run(["status", "--json"], h.io);
+  assert.deepEqual(JSON.parse(h.out.join("")).project_keys.map((k: { api_key_id: string }) => k.api_key_id), ["hdb_live_A1", "hdb_live_B2"]);
+  const ff = fakeFetch({
+    "DELETE /cli/keys/hdb_live_A1": () => ({ status: 200, body: {} }),
+    "DELETE /cli/keys/hdb_live_B2": () => ({ status: 200, body: {} }),
+    "DELETE /cli/keys/hdb_live_TESTKEY000": () => ({ status: 200, body: {} }),
+    "DELETE /cli/keys/hdb_live_NEWLOGIN": () => ({ status: 200, body: {} }),
+  });
+  assert.equal(await run(["logout", "--revoke"], io(s, ff.fn).io), 0);
+  const by = (p: string) => ff.calls.find((c) => c.url.pathname === p)?.headers.Authorization;
+  assert.equal(by("/cli/keys/hdb_live_A1"), `Bearer ${KEY}`, "the earlier sign-in revokes its own folder keys");
+  assert.equal(by("/cli/keys/hdb_live_TESTKEY000"), `Bearer ${KEY}`);
+  assert.equal(by("/cli/keys/hdb_live_NEWLOGIN"), `Bearer ${OTHER}`);
+  assert.equal(readLogin(s.env), null);
 });
 
 test("doctor and status take --base-url", async (t) => {

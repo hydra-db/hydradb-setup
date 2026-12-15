@@ -17,7 +17,7 @@
  */
 import path from "node:path";
 import { HydraApi, type FetchFn } from "./api";
-import { apiBase, forgetProjectKey, keyIdOf, readLogin, type Env } from "./config";
+import { apiBase, forgetProjectKey, keyIdOf, readLogin, signIns, type Env } from "./config";
 import { readText } from "./fsutil";
 import { parseDotenv, removeEnvVar } from "./project";
 
@@ -47,11 +47,9 @@ export async function runUnlink(o: { dir: string; env: Env; fetchFn: FetchFn; ba
       message: "Revoking this folder's key needs the CLI sign-in on this computer. Run `npx -y @hydradb/cli@latest login`, then unlink again, or revoke the key in the dashboard under API keys.",
     };
   }
-  const folder = path.resolve(o.dir);
-  const record = (lg.project_keys ?? []).find((k) => k.folder === folder);
-  if (found.key === lg.api_key) {
+  const all = signIns(lg);
+  if (all.some((si) => si.api_key === found.key)) {
     removeEnvVar(file, "HYDRADB_API_KEY");
-    if (record) forgetProjectKey(o.env, record.api_key_id);
     return {
       ok: true,
       outcome: "login-key-removed",
@@ -63,10 +61,14 @@ export async function runUnlink(o: { dir: string; env: Env; fetchFn: FetchFn; ba
   if (!id) {
     return { ok: false, outcome: "refused", env_file: found.name, message: `The HYDRADB_API_KEY in ${found.name} doesn't look like a HydraDB key. Nothing changed.` };
   }
-  const label = record?.api_key_id === id ? record.label : undefined;
-  const api = new HydraApi(apiBase(o.env, o.baseFlag, lg), lg.api_key, o.fetchFn);
+  // Revoke with the sign-in that made the key (only it may); default to the current one.
+  const owner = all.find((si) => si.project_keys?.some((k) => k.api_key_id === id));
+  const record = owner?.project_keys?.find((k) => k.api_key_id === id);
+  const label = record?.label;
+  const signer = owner ?? all[0]!;
+  const api = new HydraApi(apiBase(o.env, o.baseFlag, signer), signer.api_key, o.fetchFn);
   const r = await api.revokeKey(id);
-  if (r.ok || (r.error.status === 404 && record?.api_key_id === id)) {
+  if (r.ok || (r.error.status === 404 && record)) {
     removeEnvVar(file, "HYDRADB_API_KEY");
     forgetProjectKey(o.env, id);
     const already = !r.ok;
