@@ -2,6 +2,8 @@
 
 `npx -y @hydradb/setup@latest <command>` sets up HydraDB in a project and in the user's coding agent. It is what the dashboard's "paste this into your agent" prompt runs. Node 18+, no runtime dependencies.
 
+An agent told only "set up HydraDB" can follow [docs/prompt.md](docs/prompt.md) (published at https://docs.hydradb.com/get-started/prompt.md) with no ids and no account: `login` opens the sign-in page, which signs the user up if needed, picks their workspace and creates the database `my-first-db`; `init` then reads both from the login.
+
 ## Commands
 
 | Command | What it does |

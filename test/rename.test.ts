@@ -47,9 +47,17 @@ test("no stale unscoped package references remain", () => {
 
 test("the onboarding prompt passes --key-from-env whenever it skipped login because a key is already set", () => {
   const prompt = fs.readFileSync(path.join(ROOT, "docs", "prompt.md"), "utf8");
-  const step3 = prompt.split("\n").find((l) => l.startsWith("3."))!;
+  // Step 3 runs from its "3." line to step 4 (it holds the --agent table).
+  const step3 = prompt.slice(prompt.indexOf("\n3."), prompt.indexOf("\n4.")).replace(/\n\s*/g, " ");
   assert.doesNotMatch(step3, /in a cloud agent\)/, "not only for cloud agents");
   assert.match(step3, /--key-from-env.*whenever you skipped `login` in step 2/);
+});
+
+test("the onboarding prompt works with no ids and lists every --agent id", async () => {
+  const prompt = fs.readFileSync(path.join(ROOT, "docs", "prompt.md"), "utf8");
+  assert.match(prompt, /names none, leave `--workspace` and `--database` out/);
+  const { AGENT_IDS } = await import("../src/agents/index.js");
+  for (const id of AGENT_IDS) assert.match(prompt, new RegExp("`" + id + "`"), id);
 });
 
 test("packing builds dist first, so a package made from a clean checkout can start", () => {
