@@ -1,13 +1,21 @@
 {
   "name": "@hydradb/setup",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Set up HydraDB in a project and in your coding agent: browser sign-in, .env.local, SDK, MCP, skills.",
   "license": "Apache-2.0",
   "type": "commonjs",
-  "bin": { "hydradb-setup": "bin/hydradb-setup.js" },
+  "bin": {
+    "hydradb-setup": "bin/hydradb-setup.js"
+  },
   "main": "dist/cli.js",
-  "files": ["bin", "dist", "README.md"],
-  "engines": { "node": ">=18" },
+  "files": [
+    "bin",
+    "dist",
+    "README.md"
+  ],
+  "engines": {
+    "node": ">=18"
+  },
   "scripts": {
     "build": "node -e \"require('fs').rmSync('dist',{recursive:true,force:true})\" && tsc -p tsconfig.json",
     "prepack": "npm run build",

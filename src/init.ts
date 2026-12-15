@@ -122,7 +122,7 @@ export async function runInit(o: InitOptions): Promise<InitResult> {
   }
   const database = o.database || (o.keyFromEnv ? o.env.HYDRADB_DATABASE : effective("HYDRADB_DATABASE")?.v) || login?.database;
   const collection = o.collection || (o.keyFromEnv ? o.env.HYDRADB_COLLECTION : effective("HYDRADB_COLLECTION")?.v) || undefined;
-  if (!database) throw new InitError("No database given. Pass --database <name> (the dashboard's prompt includes it).");
+  if (!database) throw new InitError("No database given. Run `npx -y @hydradb/setup@latest login` first (its sign-in page picks a database, or creates my-first-db), or pass --database <name>.");
   if (!/^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/.test(database)) throw new InitError(`"${database}" is not a valid database name.`);
   const workspaceId = o.workspace || login?.workspace_id;
   // The login key only works in its own workspace: going on would write
