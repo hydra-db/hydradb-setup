@@ -19,7 +19,12 @@ export type RunResult = { code: number; stdout: string; stderr: string };
 export interface Runner {
   which(bin: string): Promise<string | null>;
   run(bin: string, args: string[], opts?: { cwd?: string; input?: string }): Promise<RunResult>;
+  /** Start a program that may stay open, like a browser. Whether it started, without waiting for it to end. */
+  launch(bin: string, args: string[]): Promise<boolean>;
 }
+
+/** xdg-open runs for as long as a browser it had to start; one that fails does so well before this. */
+const LAUNCH_MS = 3000;
 
 export type SpawnPlan = { file: string; args: string[]; windowsVerbatimArguments?: boolean };
 
@@ -86,6 +91,20 @@ export class RealRunner implements Runner {
       else child.stdin.end();
     });
   }
+
+  launch(bin: string, args: string[]): Promise<boolean> {
+    return new Promise((resolve) => {
+      const child = spawn(bin, args, { env: this.env, stdio: "ignore", shell: false, detached: process.platform !== "win32" });
+      const timer = setTimeout(() => resolve(true), LAUNCH_MS);
+      const end = (ok: boolean) => {
+        clearTimeout(timer);
+        resolve(ok);
+      };
+      child.on("error", () => end(false));
+      child.on("exit", (code) => end(code === 0));
+      child.unref();
+    });
+  }
 }
 
 /** Test double: records calls, answers from a table. */
@@ -101,5 +120,8 @@ export class FakeRunner implements Runner {
   async run(bin: string, args: string[], opts: { cwd?: string } = {}): Promise<RunResult> {
     this.calls.push({ bin, args, cwd: opts.cwd });
     return this.results[bin] ?? { code: 0, stdout: "", stderr: "" };
+  }
+  async launch(bin: string, args: string[]): Promise<boolean> {
+    return (await this.run(bin, args)).code === 0;
   }
 }

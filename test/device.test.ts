@@ -5,8 +5,9 @@ import http from "node:http";
 import path from "node:path";
 import { run, VERSION } from "../src/cli";
 import { readLogin } from "../src/config";
-import { hasLocalBrowser, login, type LoginOptions } from "../src/login";
-import { FakeRunner } from "../src/runner";
+import { hasLocalBrowser, login, runWaiter, type LoginOptions } from "../src/login";
+import { FakeRunner, RealRunner } from "../src/runner";
+import { readWindow, writeWindow } from "../src/window";
 import { fakeFetch, KEY, sandbox } from "./helpers";
 
 type Answer = { status: number; body: unknown };
@@ -87,27 +88,87 @@ test("two runs waiting at once: the one that comes second uses the sign-in the f
 const DESKTOP = { DISPLAY: ":0" };
 const openingRunner = () => new FakeRunner(["xdg-open", "open", "rundll32"]);
 
-test("on a computer with a browser the popup still opens and its approval comes straight back", async (t) => {
-  const { opts, logs, pending, s } = setup(t, [PENDING]);
-  const ff = fakeFetch({
-    "POST /api/oauth/device": () => ({ status: 200, body: { device_code: "d", user_code: "BCDF-1234", verification_uri_complete: "https://d.example/device?user_code=BCDF-1234", expires_in: 600, interval: 5 } }),
-    "POST /api/oauth/token": (_u, init) => (String(init?.body).includes("authorization_code") ? APPROVED : PENDING),
-  });
-  const cfg = await login({
-    ...opts, fetchFn: ff.fn, env: { ...s.env, ...DESKTOP }, noBrowser: false, runner: openingRunner(), sleep: () => new Promise((r) => setTimeout(r, 5)),
-    onUrl: (url) => {
-      const q = new URL(url).searchParams;
-      http.get(`${q.get("redirect_uri")}?code=c&state=${q.get("state")}`, (r) => r.resume());
-    },
-  });
+const approveInWindow = (url: string, query = "code=c") => {
+  const q = new URL(url).searchParams;
+  http.get(`${q.get("redirect_uri")}?${query}&state=${q.get("state")}`, (r) => r.resume());
+};
+
+test("a computer with a browser gets the window only: no code is made or shown, so there is one approval", async (t) => {
+  const { opts, logs, s, ff } = setup(t, [APPROVED]);
+  const cfg = await login({ ...opts, env: { ...s.env, ...DESKTOP }, noBrowser: false, runner: openingRunner(), onUrl: approveInWindow });
   assert.equal(cfg.api_key, KEY);
+  assert.equal(starts(ff), 0);
   assert.match(logs[0]!, /Opened your browser/);
-  assert.ok(!fs.existsSync(pending));
+  assert.doesNotMatch(logs.join("\n"), /BCDF|Code:/);
 });
 
-test("on a computer where no window appeared, the link works too, in the same run", async (t) => {
-  const { opts, s } = setup(t, [PENDING, APPROVED], { noBrowser: false, runner: openingRunner() });
-  assert.equal((await login({ ...opts, env: { ...s.env, ...DESKTOP } })).api_key, KEY);
+/** An agent on a desktop. The waiter runs here instead of in its own process. */
+function agent(t: Parameters<typeof setup>[0], runner = openingRunner()) {
+  const x = setup(t, [APPROVED], { noBrowser: false, runner });
+  let url = "";
+  let windows = 0;
+  const opts: LoginOptions = { ...x.opts, env: { ...x.s.env, ...DESKTOP }, timeoutMs: 300 };
+  opts.startWaiter = () => void runWaiter({ ...opts, onUrl: (u) => { url = u; windows++; } });
+  return { ...x, opts, approve: (query?: string) => approveInWindow(url, query), windows: () => windows };
+}
+
+test("an agent's run that ends before the approval leaves the window waiting; the next run finishes it", async (t) => {
+  const { opts, approve, windows, ff, logs } = agent(t);
+  await assert.rejects(login(opts), { name: "WindowPending" });
+  await assert.rejects(login(opts), { name: "WindowPending" });
+  assert.match(logs.at(-1)!, /No new window was opened/);
+  approve();
+  assert.equal((await login(opts)).api_key, KEY);
+  assert.deepEqual([windows(), starts(ff)], [1, 0]);
+});
+
+test("an approval that arrives while no run is watching is kept, also with --force", async (t) => {
+  const { opts, approve, windows, s } = agent(t);
+  const forced = { ...opts, force: true };
+  await assert.rejects(login(forced), { name: "WindowPending" });
+  approve();
+  while (!readLogin(s.env)) await new Promise((r) => setTimeout(r, 10));
+  assert.equal((await login(forced)).api_key, KEY);
+  assert.equal(windows(), 1);
+});
+
+test("declining in the window is reported once, and the next run opens a new one", async (t) => {
+  const { opts, approve, windows } = agent(t);
+  await assert.rejects(login(opts), { name: "WindowPending" });
+  approve("error=access_denied");
+  await assert.rejects(login(opts), /not approved/);
+  await assert.rejects(login(opts), { name: "WindowPending" });
+  assert.equal(windows(), 2);
+  approve();
+  await login(opts);
+});
+
+test("a window whose process is gone is not waited for", async (t) => {
+  const { opts, windows, approve, s } = agent(t);
+  await assert.rejects(login(opts), { name: "WindowPending" });
+  approve("error=access_denied");
+  const state = readWindow(s.env, { dashboard: "https://d.example", resource: "https://api.hydradb.com", workspaceId: undefined, database: undefined })!;
+  await new Promise((r) => setTimeout(r, 100));
+  writeWindow(s.env, { ...state, status: "open", pid: 2 ** 30 });
+  await assert.rejects(login(opts), { name: "WindowPending" });
+  assert.equal(windows(), 2);
+  approve();
+  await login(opts);
+});
+
+test("a desktop where no browser opens falls back to the link and the code", async (t) => {
+  const { opts, windows, ff } = agent(t, new FakeRunner([]));
+  await assert.rejects(login(opts), { name: "LoginPending" });
+  assert.deepEqual([windows(), starts(ff)], [0, 1]);
+});
+
+test("opening a browser does not wait for it to close", async () => {
+  const at = Date.now();
+  const runner = new RealRunner();
+  assert.equal(await runner.launch(process.execPath, ["-e", "setTimeout(() => {}, 8000)"]), true);
+  assert.ok(Date.now() - at < 6000);
+  assert.equal(await runner.launch(process.execPath, ["-e", "process.exit(3)"]), false);
+  assert.equal(await runner.launch("no-such-browser", []), false);
 });
 
 test("a dashboard without code sign-in still gets the browser link", async (t) => {
