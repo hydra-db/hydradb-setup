@@ -1,0 +1,303 @@
+/**
+ * Entry point: `npx @hydradb/cli <login|init|doctor|status|mcp|unlink|logout>`.
+ *
+ * Output goes to stdout (human text, or JSON with --json). Progress and the
+ * sign-in link go to stderr, so `--json` stdout stays parseable for agents.
+ * No command ever prints an API key.
+ */
+import path from "node:path";
+import { deleteLogin, signInBase, homeDir, keyIdOf, maskKey, readLogin, configFile, signIns, writeLogin, type Env, type ProjectKeyRecord, type SignIn } from "./config";
+import { display } from "./fsutil";
+import { login } from "./login";
+import { formatInit, InitError, runInit } from "./init";
+import { formatDoctor, runDoctor } from "./doctor";
+import { runMcp } from "./mcp";
+import { resolveCreds } from "./creds";
+import { detectTooling, AGENT_IDS } from "./agents";
+import { readLink } from "./project";
+import { runUnlink } from "./unlink";
+import { RealRunner, type Runner } from "./runner";
+import { HydraApi, type FetchFn } from "./api";
+
+export const VERSION = "0.1.0";
+
+type Flags = Record<string, string | boolean>;
+
+const BOOLEAN = new Set(["json", "yes", "help", "version", "force", "key-from-env", "no-sdk", "no-browser", "revoke"]);
+const SHORT: Record<string, string> = { y: "yes", h: "help", v: "version" };
+
+export function parseArgs(argv: string[]): { cmd?: string; flags: Flags; rest: string[] } {
+  const flags: Flags = {};
+  const rest: string[] = [];
+  let cmd: string | undefined;
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i]!;
+    if (a === "--") {
+      rest.push(...argv.slice(i + 1));
+      break;
+    }
+    if (a.startsWith("--")) {
+      const [k, v] = a.slice(2).split(/=(.*)/s, 2) as [string, string | undefined];
+      if (BOOLEAN.has(k)) flags[k] = v === undefined ? true : v !== "false";
+      else if (v !== undefined) flags[k] = v;
+      else if (i + 1 < argv.length && !argv[i + 1]!.startsWith("-")) flags[k] = argv[++i]!;
+      else flags[k] = true;
+    } else if (a.startsWith("-") && a.length > 1) {
+      for (const ch of a.slice(1)) flags[SHORT[ch] ?? ch] = true;
+    } else if (!cmd) cmd = a;
+    else rest.push(a);
+  }
+  return { cmd, flags, rest };
+}
+
+const HELP = `hydradb ${VERSION}: set up HydraDB in this project and in your coding agent
+
+Usage: npx -y @hydradb/cli@latest <command> [options]
+
+Commands:
+  login     Sign in through your browser; saves the CLI login to ~/.hydradb/config.json
+  init      Link this folder to a database, create a key for this folder and write it to
+            .env.local, install the SDK and HydraDB for your agent
+            (--agent ${AGENT_IDS.join("|")})
+  doctor    Check the key and database, and store then recall a first memory
+  status    Show what's linked here and who is signed in
+  mcp       Start the HydraDB MCP server with this folder's key (fallback for agents
+            that can't use the hosted server with browser sign-in)
+  unlink    Revoke this folder's own key and remove it from .env.local (the
+            computer stays signed in; other folders keep working)
+  logout    Remove the CLI login from this computer (--revoke also revokes the
+            folder keys it made, and the login key)
+
+Options:
+  --agent <id>          init: which agent to set up
+  --workspace <id>      login/init: workspace from the dashboard prompt
+  --database <name>     login/init: database from the dashboard prompt
+  --collection <name>   init: default collection
+  --goal <goal>         init: agent|knowledge|coding|explore (coding skips the SDK)
+  --key-from-env        init: cloud agents; use HYDRADB_API_KEY from the environment, write no key
+  --no-sdk              init: don't install the SDK
+  --dir <path>          init/doctor/status: project folder (default: current folder)
+  --force               init: allow $HOME, replace existing values (and rotate this
+                        folder's key); login: sign in again even if already signed in
+  --no-browser          login: only print the sign-in link
+  --timeout <seconds>   login: how long to wait for approval (default 300)
+  --dashboard-url <u>   override https://dashboard.hydradb.com
+  --base-url <u>        override https://api.hydradb.com
+  -y, --yes             never prompt
+  --json                machine-readable output
+`;
+
+export type Io = {
+  env: Env;
+  cwd: string;
+  out: (s: string) => void;
+  err: (s: string) => void;
+  runner: Runner;
+  fetchFn: FetchFn;
+  isTTY: boolean;
+};
+
+const str = (v: string | boolean | undefined) => (typeof v === "string" ? v : undefined);
+
+export async function run(argv: string[], io: Io): Promise<number> {
+  const { cmd, flags } = parseArgs(argv);
+  const json = flags.json === true;
+  const emit = (human: string, obj: unknown) => io.out(json ? JSON.stringify(obj, null, 2) + "\n" : human + "\n");
+  const fail = (message: string, code = 1) => {
+    if (json) io.out(JSON.stringify({ ok: false, error: message }, null, 2) + "\n");
+    else io.err(`hydradb: ${message}\n`);
+    return code;
+  };
+  if (flags.version) {
+    io.out(VERSION + "\n");
+    return 0;
+  }
+  if (!cmd || flags.help || cmd === "help") {
+    io.out(HELP);
+    return cmd || flags.help ? 0 : 1;
+  }
+  const dir = path.resolve(io.cwd, str(flags.dir) ?? ".");
+  const home = homeDir(io.env);
+  const timeoutS = Number(str(flags.timeout) ?? 300);
+  const doLogin = (force = false) =>
+    login({
+      force,
+      env: io.env,
+      fetchFn: io.fetchFn,
+      runner: io.runner,
+      log: (l) => io.err(l + "\n"),
+      dashboardFlag: str(flags["dashboard-url"]),
+      baseFlag: str(flags["base-url"]),
+      workspaceId: str(flags.workspace),
+      database: str(flags.database),
+      noBrowser: flags["no-browser"] === true,
+      timeoutMs: (Number.isFinite(timeoutS) && timeoutS > 0 ? timeoutS : 300) * 1000,
+    });
+
+  try {
+    switch (cmd) {
+      case "login": {
+        const cfg = await doLogin(flags.force === true);
+        emit(`Signed in${cfg.email ? ` as ${cfg.email}` : ""}${cfg.workspace_name ? ` (${cfg.workspace_name})` : ""}. Saved to ${display(configFile(io.env), home, dir)} (key not displayed).`, {
+          ok: true,
+          email: cfg.email,
+          workspace_id: cfg.workspace_id,
+          workspace_name: cfg.workspace_name,
+          database: cfg.database,
+          config: display(configFile(io.env), home, dir),
+        });
+        return 0;
+      }
+      case "init": {
+        const interactive = io.isTTY && !json && flags.yes !== true;
+        const r = await runInit({
+          dir,
+          home,
+          env: io.env,
+          runner: io.runner,
+          fetchFn: io.fetchFn,
+          agent: str(flags.agent),
+          workspace: str(flags.workspace),
+          database: str(flags.database),
+          collection: str(flags.collection),
+          keyFromEnv: flags["key-from-env"] === true,
+          noSdk: flags["no-sdk"] === true,
+          goal: str(flags.goal),
+          force: flags.force === true,
+          baseFlag: str(flags["base-url"]),
+          // An agent driving init with -y/--json can't approve a browser it
+          // didn't open: it must run `login` itself, where the link is printed.
+          loginIfNeeded: interactive ? doLogin : undefined,
+        });
+        emit(formatInit(r, readLogin(io.env)?.workspace_name), r);
+        return 0;
+      }
+      case "doctor": {
+        const r = await runDoctor({ dir, env: io.env, fetchFn: io.fetchFn, baseFlag: str(flags["base-url"]) });
+        emit(formatDoctor(r), r);
+        return r.ok ? 0 : 1;
+      }
+      case "status": {
+        const c = resolveCreds(dir, io.env, str(flags["base-url"]));
+        const lg = readLogin(io.env);
+        const link = readLink(dir);
+        const tooling = detectTooling(dir, home);
+        const obj = {
+          ok: true,
+          signed_in: !!lg,
+          email: lg?.email,
+          workspace_id: link?.workspace_id ?? lg?.workspace_id,
+          linked_database: link?.database,
+          database: c.database,
+          key: maskKey(c.apiKey),
+          key_from: c.from.apiKey,
+          key_withheld: c.blocked,
+          base_url: c.baseUrl,
+          agents: tooling,
+          project_keys: signIns(lg).flatMap((si) => si.project_keys ?? []).map((k) => ({ api_key_id: k.api_key_id, label: k.label, folder: display(k.folder, home, dir), created_at: k.created_at })),
+        };
+        emit(
+          [
+            `Signed in: ${lg ? `yes${lg.email ? ` (${lg.email})` : ""}` : "no"}`,
+            `Folder linked: ${link ? `${link.database}${link.workspace_id ? ` in ${link.workspace_id}` : ""}` : "no (run init)"}`,
+            `Key: ${maskKey(c.apiKey)}${c.from.apiKey ? ` from ${c.from.apiKey}` : ""}${c.blocked ? `\n  ${c.blocked}` : ""}`,
+            `API: ${c.baseUrl}`,
+            `Agent tooling found: ${tooling.length ? tooling.join(", ") : "none"}`,
+            `Folder keys made on this computer: ${obj.project_keys.length ? "" : "none"}`,
+            ...obj.project_keys.map((k) => `  - "${k.label}" (${k.folder})`),
+          ].join("\n"),
+          obj,
+        );
+        return 0;
+      }
+      case "mcp":
+        return await runMcp(dir, io.env, io.err);
+      case "unlink": {
+        const r = await runUnlink({ dir, env: io.env, fetchFn: io.fetchFn, baseFlag: str(flags["base-url"]) });
+        emit(r.message, r);
+        return r.ok ? 0 : 1;
+      }
+      case "logout": {
+        const lg = readLogin(io.env);
+        if (!lg) {
+          emit("Not signed in.", { ok: true, removed: false, revoked: [] });
+          return 0;
+        }
+        const all = signIns(lg);
+        const keys = all.flatMap((si) => si.project_keys ?? []);
+        const lines: string[] = [];
+        const revoked: { api_key_id: string; label: string; ok: boolean; error?: string }[] = [];
+        if (flags.revoke === true) {
+          // Each sign-in revokes its own folder keys, then itself. A sign-in
+          // whose folder keys aren't all revoked keeps its key (the only way to
+          // revoke them later) and stays saved, so the command can be rerun.
+          const left: SignIn[] = [];
+          for (const si of all) {
+            const api = new HydraApi(signInBase(io.env, str(flags["base-url"]), si), si.api_key, io.fetchFn);
+            const live: ProjectKeyRecord[] = [];
+            for (const k of si.project_keys ?? []) {
+              const r = await api.revokeKey(k.api_key_id);
+              const ok = r.ok || r.error.status === 404;
+              revoked.push({ api_key_id: k.api_key_id, label: k.label, ok, error: r.ok ? undefined : r.error.explain });
+              lines.push(`${ok ? "✓" : "✗"} revoked "${k.label}"${ok ? "" : `: ${r.ok ? "" : r.error.explain}`}`);
+              if (!ok) live.push(k);
+            }
+            if (live.length) {
+              left.push({ ...si, project_keys: live });
+              continue;
+            }
+            const selfId = keyIdOf(si.api_key);
+            if (!selfId) continue;
+            const r = await api.revokeKey(selfId);
+            const ok = r.ok || r.error.status === 404;
+            revoked.push({ api_key_id: selfId, label: "HydraDB CLI login", ok, error: r.ok ? undefined : r.error.explain });
+            lines.push(`${ok ? "✓" : "✗"} revoked the ${si === all[0] ? "" : "earlier "}login key${ok ? "" : `: ${r.ok ? "" : r.error.explain}`}`);
+            if (!ok) left.push({ ...si, project_keys: [] });
+          }
+          if (left.length) {
+            const [first, ...rest] = left;
+            writeLogin(io.env, rest.length ? { ...first!, previous: rest } : first!);
+            lines.push("", "Still signed in on this computer, so the keys above that failed can be revoked: run `npx -y @hydradb/cli@latest logout --revoke` again.");
+            emit(lines.join("\n"), { ok: false, removed: false, revoked, project_keys: left.flatMap((si) => si.project_keys ?? []).map((k) => ({ api_key_id: k.api_key_id, label: k.label, folder: k.folder })) });
+            return 1;
+          }
+        }
+        const del = deleteLogin(io.env);
+        if (del.error) {
+          lines.push(`Could not remove ${display(configFile(io.env), home, dir)} (${del.error}). You are still signed in on this computer; delete that file yourself.`);
+          emit(lines.join("\n"), { ok: false, removed: false, error: del.error, revoked });
+          return 1;
+        }
+        lines.push("Signed out on this computer.");
+        if (flags.revoke !== true) {
+          if (keys.length) {
+            lines.push("", "These folder keys made on this computer still work:");
+            for (const k of keys) lines.push(`  - "${k.label}" (${display(k.folder, home, dir)})`);
+            lines.push(`Revoke them in the dashboard under API keys (they're labelled '<folder> on <computer>'), or sign in again and run \`npx -y @hydradb/cli@latest logout --revoke\`.`);
+          }
+          lines.push("The login key itself stays valid until you revoke it under API keys → MCP sessions (\"HydraDB CLI\").");
+        }
+        emit(lines.join("\n"), { ok: true, removed: del.removed, revoked, project_keys: keys.map((k) => ({ api_key_id: k.api_key_id, label: k.label, folder: k.folder })) });
+        return 0;
+      }
+      default:
+        return fail(`unknown command "${cmd}". Run \`npx @hydradb/cli --help\`.`);
+    }
+  } catch (err) {
+    const msg = err instanceof InitError ? err.message : (err as Error).message || String(err);
+    return fail(msg);
+  }
+}
+
+export function main(argv: string[]): Promise<number> {
+  return run(argv, {
+    env: process.env,
+    cwd: process.cwd(),
+    out: (s) => process.stdout.write(s),
+    err: (s) => process.stderr.write(s),
+    runner: new RealRunner(),
+    fetchFn: fetch,
+    isTTY: Boolean(process.stdin.isTTY && process.stdout.isTTY),
+  });
+}
+

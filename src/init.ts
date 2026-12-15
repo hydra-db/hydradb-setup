@@ -1,0 +1,333 @@
+/**
+ * `hydradb init`: link this folder to a database, put the key in the env file
+ * without printing it, keep it out of git, install the SDK and the agent's
+ * HydraDB tooling, then tell the API which agent was set up.
+ */
+import path from "node:path";
+import fs from "node:fs";
+import os from "node:os";
+import { apiBase, forgetProjectKey, sameOrigin, signInBase, keyIdOf, readLogin, recordProjectKey, signIns, sanitizeDeviceName, type Env, type LoginConfig } from "./config";
+import { display, type Change } from "./fsutil";
+import { HydraApi, type FetchFn } from "./api";
+import { applyPlan, isAgentId, plan, type AgentId } from "./agents";
+import { detectProject, ensureGitignore, installSdk, recordPythonDependency, notIgnoredByGit, parseDotenv, trackedByGit, upsertEnvFile, writeLink, type EnvLine } from "./project";
+import { readText } from "./fsutil";
+import type { Runner } from "./runner";
+
+export const GOALS = ["agent", "knowledge", "coding", "explore"] as const;
+
+export type InitOptions = {
+  dir: string;
+  home: string;
+  env: Env;
+  runner: Runner;
+  fetchFn: FetchFn;
+  agent?: string;
+  workspace?: string;
+  database?: string;
+  collection?: string;
+  keyFromEnv?: boolean;
+  noSdk?: boolean;
+  goal?: string;
+  force?: boolean;
+  baseFlag?: string;
+  /** This computer's name for the key label (default: the short host name). */
+  device?: string;
+  /** Called when there is no key at all; returns a login or throws. */
+  loginIfNeeded?: () => Promise<LoginConfig>;
+};
+
+export type InitResult = {
+  ok: boolean;
+  agent?: AgentId;
+  database: string;
+  workspace_id?: string;
+  changes: Change[];
+  warnings: string[];
+  next_steps: string[];
+  restart?: string;
+  tooling?: string;
+  env_file: string;
+  /** Where this folder's key came from: a new per-folder key, the one already in the env file, the login key (server without per-folder keys), or the cloud environment. */
+  key: "project" | "existing" | "login" | "env";
+  /** The per-folder key's label, when one was made. Never the key. */
+  key_label?: string;
+};
+
+export class InitError extends Error {}
+
+export function refuseDir(dir: string, home: string, force?: boolean): string | null {
+  if (force) return null;
+  const real = path.resolve(dir);
+  if (real === path.parse(real).root) return "Refusing to set up HydraDB in the filesystem root. Run it in your app's folder (or pass --force).";
+  if (real === path.resolve(home)) return "Refusing to set up HydraDB in your home folder. Run it in your app's folder, or create one first (or pass --force).";
+  return null;
+}
+
+export async function runInit(o: InitOptions): Promise<InitResult> {
+  const refusal = refuseDir(o.dir, o.home, o.force);
+  if (refusal) throw new InitError(refusal);
+  if (!fs.existsSync(o.dir) || !fs.statSync(o.dir).isDirectory()) throw new InitError(`${o.dir} is not a folder.`);
+  if (o.agent && !isAgentId(o.agent)) throw new InitError(`Unknown --agent "${o.agent}". Use one of: claude-code, codex, cursor, vscode, copilot-cli, copilot-agent, windsurf, gemini, openclaw, generic.`);
+  if (o.goal && !(GOALS as readonly string[]).includes(o.goal)) throw new InitError(`Unknown --goal "${o.goal}". Use one of: ${GOALS.join(", ")}.`);
+
+  const warnings: string[] = [];
+  const changes: Change[] = [];
+
+  // The key: env (cloud agents) → CLI login → log in now.
+  let apiKey: string | undefined;
+  let login: LoginConfig | null = null;
+  if (o.keyFromEnv) {
+    apiKey = o.env.HYDRADB_API_KEY;
+    if (!apiKey) throw new InitError("--key-from-env was given but HYDRADB_API_KEY is not set in this environment. Add it to the agent's secrets first.");
+  } else {
+    login = readLogin(o.env);
+    if (!login && o.loginIfNeeded) login = await o.loginIfNeeded();
+    if (!login) throw new InitError("Not signed in. Run `npx -y @hydradb/cli@latest login` first (it opens your browser), then run init again.");
+    apiKey = login.api_key;
+  }
+
+  // The folder's env files, read in the order every reader uses
+  // (resolveCreds): .env.local, then .env. A key already in one of them
+  // decides which file init writes; otherwise the project's default.
+  const info = detectProject(o.dir);
+  const ENV_FILES = [".env.local", ".env"] as const;
+  const fileVars = Object.fromEntries(ENV_FILES.map((n) => [n, parseDotenv(readText(path.join(o.dir, n)) ?? "")])) as Record<(typeof ENV_FILES)[number], Record<string, string>>;
+  const effective = (k: string) => {
+    for (const n of ENV_FILES) {
+      const v = fileVars[n][k]?.trim();
+      if (v) return { v, file: n };
+    }
+    return undefined;
+  };
+  const envFile = effective("HYDRADB_API_KEY")?.file ?? info.envFile;
+
+  // A database or collection the folder already uses must agree with the
+  // one asked for: readers would keep using the old one while the link and
+  // the agent name the new one.
+  for (const [k, want, flag] of [["HYDRADB_DATABASE", o.database, "--database"], ["HYDRADB_COLLECTION", o.collection, "--collection"]] as const) {
+    if (!want) continue;
+    if (o.keyFromEnv) {
+      const have = o.env[k]?.trim();
+      if (have && have !== want) throw new InitError(`This environment sets ${k}=${have}, but this setup asks for ${want}. Nothing was changed. Change that secret in the agent's environment, or run init with ${flag} ${have}.`);
+      continue;
+    }
+    const have = effective(k);
+    if (have && have.v !== want && (!o.force || have.file !== envFile)) {
+      throw new InitError(
+        `${have.file} already sets ${k}=${have.v}, but this setup asks for ${want}. Nothing was changed. ` +
+          (have.file === envFile ? `Pass --force to replace it, or run init with ${flag} ${have.v}.` : `Edit ${have.file} (it is read before ${envFile}), or run init with ${flag} ${have.v}.`),
+      );
+    }
+  }
+  const database = o.database || (o.keyFromEnv ? o.env.HYDRADB_DATABASE : effective("HYDRADB_DATABASE")?.v) || login?.database;
+  const collection = o.collection || (o.keyFromEnv ? o.env.HYDRADB_COLLECTION : effective("HYDRADB_COLLECTION")?.v) || undefined;
+  if (!database) throw new InitError("No database given. Pass --database <name> (the dashboard's prompt includes it).");
+  if (!/^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/.test(database)) throw new InitError(`"${database}" is not a valid database name.`);
+  const workspaceId = o.workspace || login?.workspace_id;
+  // The login key only works in its own workspace: going on would write
+  // memories into the signed-in workspace while the link names another.
+  if (o.workspace && login?.workspace_id && o.workspace !== login.workspace_id) {
+    throw new InitError(
+      `You are signed in to workspace ${login.workspace_id}, but this setup is for ${o.workspace}. Nothing was changed. Sign in to that workspace with \`npx -y @hydradb/cli@latest login --workspace ${o.workspace}\`, then run init again.`,
+    );
+  }
+  const base = apiBase(o.env, o.baseFlag, login);
+  // The login key only ever goes to the server it was made for.
+  if (login && !sameOrigin(base, login.base_url)) {
+    throw new InitError(
+      `You are signed in to ${login.base_url}, but the API URL here is ${base} (from ${o.baseFlag ? "--base-url" : "HYDRADB_BASE_URL"}). Nothing was changed, and your key was not sent there. Sign in to that server with \`npx -y @hydradb/cli@latest login --base-url ${base}\`, or drop the override.`,
+    );
+  }
+  const shown = (p: string) => display(p, o.home, o.dir);
+  const agent = o.agent as AgentId | undefined;
+
+  // Key files must stay out of git, checked before any key exists: a file git
+  // already tracks would carry the key into the next commit whatever
+  // .gitignore says, and a later `!rule` can un-ignore it.
+  const ignore = [
+    ...(o.keyFromEnv ? [] : [envFile]),
+    ...(agent ? plan(agent, { dir: o.dir, home: o.home, database, workspaceId, apiKey: undefined, keyFromEnv: !!o.keyFromEnv, runner: o.runner }).gitignore : []),
+  ];
+  let gitignored: ReturnType<typeof ensureGitignore> | null = null;
+  if (ignore.length) {
+    const tracked = await trackedByGit(o.dir, ignore, o.runner);
+    if (tracked?.length) {
+      const list = tracked.join(" ");
+      throw new InitError(
+        `${tracked.join(", ")} ${tracked.length === 1 ? "is" : "are"} tracked by git, so a key written there would go into your next commit. Nothing was changed. Stop tracking ${tracked.length === 1 ? "it" : "them"} with \`git rm --cached ${list}\` (the file stays on disk), then run init again.`,
+      );
+    }
+    gitignored = ensureGitignore(o.dir, ignore);
+    if (tracked) {
+      let open = await notIgnoredByGit(o.dir, ignore, o.runner);
+      if (open.length) {
+        const again = ensureGitignore(o.dir, open, open);
+        gitignored = { action: again.action === "unchanged" ? gitignored.action : again.action === "created" ? "created" : "updated", added: [...gitignored.added, ...again.added] };
+        open = await notIgnoredByGit(o.dir, ignore, o.runner);
+      }
+      if (open.length) {
+        throw new InitError(`git still doesn't ignore ${open.join(", ")} after .gitignore was updated (another ignore rule un-ignores it). Fix that so the key file is ignored, then run init again. No key was made.`);
+      }
+    }
+  }
+
+  // The folder's own key. One login per computer, one key per folder: the
+  // login key only asks the API for a folder key and is never written into a
+  // project unless the server can't make folder keys yet.
+  let keySource: InitResult["key"] = o.keyFromEnv ? "env" : "login";
+  let keyLabel: string | undefined;
+  let forceKey = false;
+  if (!o.keyFromEnv && login) {
+    const existing = fileVars[envFile as (typeof ENV_FILES)[number]]?.HYDRADB_API_KEY?.trim();
+    if (existing && existing !== login.api_key && !o.force) {
+      apiKey = existing;
+      keySource = "existing";
+    } else {
+      const folder = path.basename(path.resolve(o.dir));
+      const device = sanitizeDeviceName(o.device ?? os.hostname().split(".")[0] ?? "");
+      const made = await new HydraApi(base, login.api_key, o.fetchFn).createProjectKey(folder, device);
+      if (made.ok && made.data?.full_api_key && made.data.api_key_id) {
+        apiKey = made.data.full_api_key;
+        keySource = "project";
+        keyLabel = made.data.label || `${folder} on ${device}`;
+        forceKey = true;
+        recordProjectKey(o.env, {
+          api_key_id: made.data.api_key_id,
+          label: keyLabel,
+          folder: path.resolve(o.dir),
+          created_at: made.data.created_at || new Date().toISOString(),
+        });
+        // The folder's earlier keys are replaced: revoke them (each with the
+        // sign-in that made it). One that can't be revoked stays on record.
+        for (const si of signIns(readLogin(o.env))) {
+          for (const old of (si.project_keys ?? []).filter((k) => k.folder === path.resolve(o.dir) && k.api_key_id !== made.data!.api_key_id)) {
+            const r = await new HydraApi(signInBase(o.env, o.baseFlag, si), si.api_key, o.fetchFn).revokeKey(old.api_key_id);
+            if (r.ok || r.error.status === 404) forgetProjectKey(o.env, old.api_key_id);
+            else warnings.push(`The previous key for this folder ("${old.label}") still works: it couldn't be revoked (${r.error.explain}). Revoke it in the dashboard under API keys, or with \`logout --revoke\`.`);
+          }
+        }
+      } else if (!made.ok && made.error.status === 404) {
+        warnings.push("This HydraDB server can't make a key per folder yet, so this folder uses your login key.");
+        if (existing) keySource = "existing";
+      } else if (!made.ok && (made.error.status === 0 || made.error.status >= 500)) {
+        warnings.push(`Couldn't create a key for this folder (${made.error.explain}) so it uses your login key for now. Run init again later to give it its own.`);
+        if (existing) keySource = "existing";
+      } else if (!made.ok && made.error.status === 403) {
+        throw new InitError(
+          made.error.code === "NOT_CLI_LOGIN"
+            ? "Your saved login can't create folder keys. Run `npx -y @hydradb/cli@latest login` again, then init."
+            : "You can't create keys in this workspace (only writers and owners can). Ask a workspace owner, or sign in to another workspace.",
+        );
+      } else if (!made.ok && made.error.status === 429) {
+        throw new InitError("This login has made too many folder keys. Revoke the ones you no longer use (dashboard → API keys, or `npx -y @hydradb/cli@latest logout --revoke`), then run init again.");
+      } else {
+        throw new InitError(`Couldn't create a key for this folder: ${made.ok ? "the server sent no key" : made.error.explain}`);
+      }
+    }
+  }
+
+  // 1. Link file.
+  changes.push({ path: ".hydradb", action: writeLink(o.dir, { workspace_id: workspaceId, database, collection, base_url: base }), note: `database link → ${database}` });
+
+  // 2. Env file (never when the key already lives in the cloud environment).
+  if (!o.keyFromEnv) {
+    const envPath = path.join(o.dir, envFile);
+    // A new folder key replaces the login key a server without folder keys left here.
+    const k = forceKey ? upsertEnvFile(envPath, [{ key: "HYDRADB_API_KEY", value: apiKey! }], true) : null;
+    const vars: EnvLine[] = [
+      { key: "HYDRADB_API_KEY", value: apiKey! },
+      { key: "HYDRADB_DATABASE", value: database },
+    ];
+    if (collection) vars.push({ key: "HYDRADB_COLLECTION", value: collection });
+    const r = upsertEnvFile(envPath, vars, o.force);
+    if (k) {
+      r.added.unshift(...k.added);
+      r.replaced.unshift(...k.replaced);
+      if (k.action === "created") r.action = "created";
+      else if (k.action === "updated" && r.action === "unchanged") r.action = "updated";
+    }
+    const bits = [r.added.length ? `added ${r.added.join(", ")}` : "", r.replaced.length ? `replaced ${r.replaced.join(", ")}` : "", r.kept.length ? `kept existing ${r.kept.join(", ")} (use --force to replace)` : ""].filter(Boolean);
+    changes.push({ path: envFile, action: r.action, note: (bits.join("; ") || "already set") + " (values not displayed)" });
+    if (r.kept.includes("HYDRADB_API_KEY")) warnings.push(`${envFile} already had a different HYDRADB_API_KEY; it was kept. Pass --force to replace it.`);
+  }
+
+  // 3. Agent plan.
+  const pl = agent
+    ? plan(agent, { dir: o.dir, home: o.home, database, workspaceId, apiKey: o.keyFromEnv ? undefined : apiKey, keyFromEnv: !!o.keyFromEnv, runner: o.runner })
+    : null;
+
+  // 4. .gitignore (updated before any key was made, above).
+  if (gitignored) {
+    const g = gitignored;
+    changes.push({ path: ".gitignore", action: g.action, note: g.added.length ? `+${g.added.length} line${g.added.length === 1 ? "" : "s"}` : "already ignores the key files" });
+  }
+
+  // 5. SDK.
+  if (o.noSdk || o.goal === "coding") {
+    changes.push({ action: "skipped", note: o.goal === "coding" ? "SDK not installed (goal: memory for your coding agent)" : "SDK not installed (--no-sdk)" });
+  } else {
+    const manifest = recordPythonDependency(o.dir, info);
+    if (manifest) changes.push(manifest);
+    changes.push(await installSdk(o.dir, info, o.runner));
+  }
+
+  // 6. Agent tooling.
+  if (pl) {
+    for (const c of await applyPlan(pl, { dir: o.dir, home: o.home, database, keyFromEnv: !!o.keyFromEnv, runner: o.runner })) {
+      changes.push(c.path ? { ...c, path: shown(c.path) } : c);
+    }
+  }
+
+  // 7. Tell the API which agent was set up (and check the key works).
+  const api = new HydraApi(base, apiKey!, o.fetchFn, agent ? { "X-HydraDB-Setup-Agent": agent } : {});
+  const check = await api.databaseStatus(database);
+  if (!check.ok) warnings.push(`Couldn't confirm the database yet: ${check.error.explain}`);
+
+  return {
+    ok: true,
+    agent,
+    database,
+    workspace_id: workspaceId,
+    changes,
+    warnings,
+    next_steps: [...(pl?.nextSteps ?? []), "Run `npx -y @hydradb/cli@latest doctor` to store and recall a first memory."],
+    restart: pl?.restart,
+    tooling: pl?.tooling,
+    env_file: envFile,
+    key: keySource,
+    key_label: keyLabel,
+  };
+}
+
+const ICON: Record<string, string> = { created: "+", updated: "~", unchanged: "=", skipped: "-" };
+
+export function formatInit(r: InitResult, workspaceName?: string): string {
+  const out: string[] = [];
+  out.push("HydraDB setup complete", "──────────────────────────────");
+  out.push(`✓ Folder linked to ${r.database}${workspaceName ? ` (${workspaceName})` : ""}`);
+  const env = r.changes.find((c) => c.path === r.env_file);
+  if (env) {
+    const whose =
+      r.key === "project" ? `a new key for this folder${r.key_label ? `, "${r.key_label}"` : ""}` : r.key === "existing" ? "the key already there" : "your login key";
+    out.push(`✓ HYDRADB_API_KEY in ${r.env_file}: ${whose} (not displayed)`);
+  }
+  if (r.tooling) out.push(`✓ ${r.tooling}`);
+  for (const w of r.warnings) out.push(`! ${w}`);
+  if (r.restart) out.push("", `⚡ ${r.restart}`);
+  out.push("", "Every change made:");
+  const changed = r.changes.filter((c) => c.action === "created" || c.action === "updated");
+  changed.forEach((c, i) => out.push(`${i + 1}. ${c.path ?? c.command ?? ""}: ${c.note ?? c.action}`));
+  if (!changed.length) out.push("(nothing: everything was already set up)");
+  const other = r.changes.filter((c) => c.action === "unchanged" || c.action === "skipped");
+  if (other.length) {
+    out.push("", "Left as they were:");
+    for (const c of other) out.push(`${ICON[c.action]} ${c.path ?? c.command ?? ""}${c.note ? `${c.path || c.command ? ": " : ""}${c.note}` : ""}`);
+  }
+  if (r.next_steps.length) {
+    out.push("", "Next:");
+    for (const s of r.next_steps) out.push(`- ${s}`);
+  }
+  out.push("", "Your other plugins, MCP servers and settings are unchanged.");
+  return out.join("\n");
+}
