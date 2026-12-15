@@ -32,11 +32,11 @@ export async function runDoctor(o: {
     return done(false);
   }
   if (!c.apiKey) {
-    checks.push({ name: "key", ok: false, detail: "No API key found (env, .env.local, .env or ~/.hydradb/config.json). Run `npx -y @hydradb/cli@latest login`." });
+    checks.push({ name: "key", ok: false, detail: "No API key found (env, .env.local, .env or ~/.hydradb/config.json). Run `npx -y @hydradb/setup@latest login`." });
     return done(false);
   }
   if (!c.database) {
-    checks.push({ name: "database", ok: false, detail: "No database configured. Run `npx -y @hydradb/cli@latest init --database <name>`." });
+    checks.push({ name: "database", ok: false, detail: "No database configured. Run `npx -y @hydradb/setup@latest init --database <name>`." });
     return done(false);
   }
   const api = new HydraApi(c.baseUrl, c.apiKey, o.fetchFn);

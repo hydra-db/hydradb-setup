@@ -94,7 +94,7 @@ test("unlink: not signed in, or no key in the folder", async (t) => {
   envFile(s);
   const out = await runUnlink({ dir: s.dir, env: s.env, fetchFn: fakeFetch({}).fn });
   assert.equal(out.outcome, "not-signed-in");
-  assert.match(out.message, /@hydradb\/cli@latest login/);
+  assert.match(out.message, /@hydradb\/setup@latest login/);
   assert.match(read(path.join(s.dir, ".env.local")), /HYDRADB_API_KEY=/);
 });
 

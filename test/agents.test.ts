@@ -71,7 +71,7 @@ test("claude-code --key-from-env (cloud): no plugin, no key file, still .mcp.jso
   const c = ctx(s, new FakeRunner(["claude"]), { keyFromEnv: true, apiKey: undefined });
   const ch = await applyPlan(plan("claude-code", c), c);
   assert.ok(!fs.existsSync(path.join(s.dir, ".hydradb-plugin.local.json")));
-  assert.deepEqual(JSON.parse(read(path.join(s.dir, ".mcp.json"))).mcpServers.hydradb, { type: "stdio", command: "npx", args: ["-y", "@hydradb/cli@0", "mcp"] }, "cloud: no browser, so the launcher");
+  assert.deepEqual(JSON.parse(read(path.join(s.dir, ".mcp.json"))).mcpServers.hydradb, { type: "stdio", command: "npx", args: ["-y", "@hydradb/setup@0", "mcp"] }, "cloud: no browser, so the launcher");
   assert.equal(ch.filter((x) => x.command).length, 0);
 });
 
@@ -195,7 +195,7 @@ test("copilot-cli keeps the local launcher (remote OAuth not documented for it);
   const s = sandbox(); t.after(s.cleanup);
   await applyPlan(plan("copilot-cli", ctx(s)), ctx(s));
   const entry = JSON.parse(read(path.join(s.home, ".copilot", "mcp-config.json"))).mcpServers.hydradb;
-  assert.deepEqual(entry, { type: "local", command: "npx", args: ["-y", "@hydradb/cli@0", "mcp"], tools: ["*"] });
+  assert.deepEqual(entry, { type: "local", command: "npx", args: ["-y", "@hydradb/setup@0", "mcp"], tools: ["*"] });
 });
 
 test("hosted-MCP agents: the entry is only the URL (no key, env, headers or command) and the summary says to approve in the browser", async (t) => {
@@ -219,5 +219,5 @@ test("hosted-MCP agents: the entry is only the URL (no key, env, headers or comm
 test("generic prints the hosted config first and the launcher as the fallback", (t) => {
   const s = sandbox(); t.after(s.cleanup);
   const steps = plan("generic", ctx(s)).nextSteps.join("\n");
-  assert.ok(steps.indexOf("https://mcp.hydradb.com") < steps.indexOf("@hydradb/cli@0"));
+  assert.ok(steps.indexOf("https://mcp.hydradb.com") < steps.indexOf("@hydradb/setup@0"));
 });

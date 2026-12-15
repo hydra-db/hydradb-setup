@@ -169,7 +169,7 @@ export function explainError(status: number, body: unknown, raw = ""): ApiError 
   const upgradeUrl = str(detail.upgrade_url) ?? str(errObj?.details?.upgrade_url);
   const link = upgradeUrl || BILLING_URL;
   let explain: string;
-  if (status === 401) explain = "The API key was refused. It may have been revoked: run `npx -y @hydradb/cli@latest login` again.";
+  if (status === 401) explain = "The API key was refused. It may have been revoked: run `npx -y @hydradb/setup@latest login` again.";
   else if (status === 403) explain = "This key is not allowed to do that in this workspace (for example a read-only member's key).";
   else if (status === 402 && code === "PLAN_LIMITED") explain = planLimitedMessage(upgradeUrl);
   else if (status === 402 && (code === "DAILY_READ_LIMIT" || code === "DAILY_LIMIT")) {

@@ -26,7 +26,7 @@
  *                https://antigravity.google/docs/mcp?tab=cli ; legacy Gemini CLI .gemini/settings.json
  *                {httpUrl}, OAuth discovered on 401, `/mcp auth hydradb`  https://geminicli.com/docs/tools/mcp-server/
  *
- * Fallback, the local launcher `npx -y @hydradb/cli@0 mcp` (reads the key at
+ * Fallback, the local launcher `npx -y @hydradb/setup@0 mcp` (reads the key at
  * start-up from .env.local → .env → .hydradb → ~/.hydradb/config.json; no key
  * in the agent config either), only where remote OAuth isn't documented or
  * can't run:

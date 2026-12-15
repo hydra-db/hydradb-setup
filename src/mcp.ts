@@ -36,7 +36,7 @@ export async function runMcp(dir: string, env: Env, stderr: (s: string) => void)
     stderr(
       "hydradb mcp: no HydraDB API key found for this folder.\n" +
         "Looked in: HYDRADB_API_KEY, .env.local, .env, ~/.hydradb/config.json.\n" +
-        "Fix: run `npx -y @hydradb/cli@latest login` (or `init`) in your project folder.\n",
+        "Fix: run `npx -y @hydradb/setup@latest login` (or `init`) in your project folder.\n",
     );
     return 1;
   }

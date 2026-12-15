@@ -17,12 +17,22 @@ function files(dir: string): string[] {
   return out;
 }
 
-test("the package is @hydradb/cli with the bin hydradb-setup", () => {
+test("the package is @hydradb/setup with the bin hydradb-setup", () => {
   // Not "hydradb": the Python hydradb-cli (PyPI) installs that command, and a
   // global npm install must never shadow it. Users run this through npx.
   const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, "package.json"), "utf8"));
-  assert.equal(pkg.name, "@hydradb/cli");
+  assert.equal(pkg.name, "@hydradb/setup");
   assert.deepEqual(Object.keys(pkg.bin), ["hydradb-setup"]);
+});
+
+test("the old package name @hydradb/cli never comes back", () => {
+  // It was renamed before the first publish: hydradb-cli is the Python CLI on
+  // PyPI, and two "HydraDB CLIs" would confuse users.
+  const old = new RegExp("@hydradb/" + "cli\\b");
+  for (const f of files(ROOT)) {
+    if (f.endsWith("rename.test.ts")) continue;
+    assert.doesNotMatch(fs.readFileSync(f, "utf8"), old, path.relative(ROOT, f));
+  }
 });
 
 test("no stale unscoped package references remain", () => {

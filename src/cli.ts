@@ -1,5 +1,5 @@
 /**
- * Entry point: `npx @hydradb/cli <login|init|doctor|status|mcp|unlink|logout>`.
+ * Entry point: `npx @hydradb/setup <login|init|doctor|status|mcp|unlink|logout>`.
  *
  * Output goes to stdout (human text, or JSON with --json). Progress and the
  * sign-in link go to stderr, so `--json` stdout stays parseable for agents.
@@ -52,7 +52,7 @@ export function parseArgs(argv: string[]): { cmd?: string; flags: Flags; rest: s
 
 const HELP = `hydradb ${VERSION}: set up HydraDB in this project and in your coding agent
 
-Usage: npx -y @hydradb/cli@latest <command> [options]
+Usage: npx -y @hydradb/setup@latest <command> [options]
 
 Commands:
   login     Sign in through your browser; saves the CLI login to ~/.hydradb/config.json
@@ -250,14 +250,14 @@ export async function run(argv: string[], io: Io): Promise<number> {
             if (!selfId) continue;
             const r = await api.revokeKey(selfId);
             const ok = r.ok || r.error.status === 404;
-            revoked.push({ api_key_id: selfId, label: "HydraDB CLI login", ok, error: r.ok ? undefined : r.error.explain });
+            revoked.push({ api_key_id: selfId, label: "HydraDB setup login", ok, error: r.ok ? undefined : r.error.explain });
             lines.push(`${ok ? "✓" : "✗"} revoked the ${si === all[0] ? "" : "earlier "}login key${ok ? "" : `: ${r.ok ? "" : r.error.explain}`}`);
             if (!ok) left.push({ ...si, project_keys: [] });
           }
           if (left.length) {
             const [first, ...rest] = left;
             writeLogin(io.env, rest.length ? { ...first!, previous: rest } : first!);
-            lines.push("", "Still signed in on this computer, so the keys above that failed can be revoked: run `npx -y @hydradb/cli@latest logout --revoke` again.");
+            lines.push("", "Still signed in on this computer, so the keys above that failed can be revoked: run `npx -y @hydradb/setup@latest logout --revoke` again.");
             emit(lines.join("\n"), { ok: false, removed: false, revoked, project_keys: left.flatMap((si) => si.project_keys ?? []).map((k) => ({ api_key_id: k.api_key_id, label: k.label, folder: k.folder })) });
             return 1;
           }
@@ -273,15 +273,15 @@ export async function run(argv: string[], io: Io): Promise<number> {
           if (keys.length) {
             lines.push("", "These folder keys made on this computer still work:");
             for (const k of keys) lines.push(`  - "${k.label}" (${display(k.folder, home, dir)})`);
-            lines.push(`Revoke them in the dashboard under API keys (they're labelled '<folder> on <computer>'), or sign in again and run \`npx -y @hydradb/cli@latest logout --revoke\`.`);
+            lines.push(`Revoke them in the dashboard under API keys (they're labelled '<folder> on <computer>'), or sign in again and run \`npx -y @hydradb/setup@latest logout --revoke\`.`);
           }
-          lines.push("The login key itself stays valid until you revoke it under API keys → MCP sessions (\"HydraDB CLI\").");
+          lines.push("The login key itself stays valid until you revoke it under API keys → MCP sessions (\"HydraDB setup\").");
         }
         emit(lines.join("\n"), { ok: true, removed: del.removed, revoked, project_keys: keys.map((k) => ({ api_key_id: k.api_key_id, label: k.label, folder: k.folder })) });
         return 0;
       }
       default:
-        return fail(`unknown command "${cmd}". Run \`npx @hydradb/cli --help\`.`);
+        return fail(`unknown command "${cmd}". Run \`npx @hydradb/setup --help\`.`);
     }
   } catch (err) {
     const msg = err instanceof InitError ? err.message : (err as Error).message || String(err);

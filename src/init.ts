@@ -83,7 +83,7 @@ export async function runInit(o: InitOptions): Promise<InitResult> {
   } else {
     login = readLogin(o.env);
     if (!login && o.loginIfNeeded) login = await o.loginIfNeeded();
-    if (!login) throw new InitError("Not signed in. Run `npx -y @hydradb/cli@latest login` first (it opens your browser), then run init again.");
+    if (!login) throw new InitError("Not signed in. Run `npx -y @hydradb/setup@latest login` first (it opens your browser), then run init again.");
     apiKey = login.api_key;
   }
 
@@ -129,14 +129,14 @@ export async function runInit(o: InitOptions): Promise<InitResult> {
   // memories into the signed-in workspace while the link names another.
   if (o.workspace && login?.workspace_id && o.workspace !== login.workspace_id) {
     throw new InitError(
-      `You are signed in to workspace ${login.workspace_id}, but this setup is for ${o.workspace}. Nothing was changed. Sign in to that workspace with \`npx -y @hydradb/cli@latest login --workspace ${o.workspace}\`, then run init again.`,
+      `You are signed in to workspace ${login.workspace_id}, but this setup is for ${o.workspace}. Nothing was changed. Sign in to that workspace with \`npx -y @hydradb/setup@latest login --workspace ${o.workspace}\`, then run init again.`,
     );
   }
   const base = apiBase(o.env, o.baseFlag, login);
   // The login key only ever goes to the server it was made for.
   if (login && !sameOrigin(base, login.base_url)) {
     throw new InitError(
-      `You are signed in to ${login.base_url}, but the API URL here is ${base} (from ${o.baseFlag ? "--base-url" : "HYDRADB_BASE_URL"}). Nothing was changed, and your key was not sent there. Sign in to that server with \`npx -y @hydradb/cli@latest login --base-url ${base}\`, or drop the override.`,
+      `You are signed in to ${login.base_url}, but the API URL here is ${base} (from ${o.baseFlag ? "--base-url" : "HYDRADB_BASE_URL"}). Nothing was changed, and your key was not sent there. Sign in to that server with \`npx -y @hydradb/setup@latest login --base-url ${base}\`, or drop the override.`,
     );
   }
   const shown = (p: string) => display(p, o.home, o.dir);
@@ -216,11 +216,11 @@ export async function runInit(o: InitOptions): Promise<InitResult> {
       } else if (!made.ok && made.error.status === 403) {
         throw new InitError(
           made.error.code === "NOT_CLI_LOGIN"
-            ? "Your saved login can't create folder keys. Run `npx -y @hydradb/cli@latest login` again, then init."
+            ? "Your saved login can't create folder keys. Run `npx -y @hydradb/setup@latest login` again, then init."
             : "You can't create keys in this workspace (only writers and owners can). Ask a workspace owner, or sign in to another workspace.",
         );
       } else if (!made.ok && made.error.status === 429) {
-        throw new InitError("This login has made too many folder keys. Revoke the ones you no longer use (dashboard → API keys, or `npx -y @hydradb/cli@latest logout --revoke`), then run init again.");
+        throw new InitError("This login has made too many folder keys. Revoke the ones you no longer use (dashboard → API keys, or `npx -y @hydradb/setup@latest logout --revoke`), then run init again.");
       } else {
         throw new InitError(`Couldn't create a key for this folder: ${made.ok ? "the server sent no key" : made.error.explain}`);
       }
@@ -291,7 +291,7 @@ export async function runInit(o: InitOptions): Promise<InitResult> {
     workspace_id: workspaceId,
     changes,
     warnings,
-    next_steps: [...(pl?.nextSteps ?? []), "Run `npx -y @hydradb/cli@latest doctor` to store and recall a first memory."],
+    next_steps: [...(pl?.nextSteps ?? []), "Run `npx -y @hydradb/setup@latest doctor` to store and recall a first memory."],
     restart: pl?.restart,
     tooling: pl?.tooling,
     env_file: envFile,
