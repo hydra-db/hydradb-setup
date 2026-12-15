@@ -5,6 +5,7 @@ import path from "node:path";
 import { detectProject, ensureGitignore, parseDotenv, sdkInstallCommand, upsertEnvFile, writeLink, readLink, installSdk } from "../src/project";
 import { FakeRunner } from "../src/runner";
 import { sandbox, read, write, KEY } from "./helpers";
+import { editJsonFile, writeAtomic } from "../src/fsutil";
 
 test("env writer: creates the file with both variables, mode 0600", (t) => {
   const s = sandbox(); t.after(s.cleanup);
@@ -97,4 +98,18 @@ test("SDK install goes through the runner, and is skipped when the tool is missi
   const c2 = await installSdk(s.dir, detectProject(s.dir), present);
   assert.equal(c2.action, "updated");
   assert.deepEqual(present.calls[0], { bin: "npm", args: ["install", "@hydradb/sdk"], cwd: s.dir });
+});
+
+test("editing an existing config keeps its permissions (a 0600 file stays 0600)", { skip: process.platform === "win32" }, (t) => {
+  const s = sandbox(); t.after(s.cleanup);
+  const f = path.join(s.home, ".cursor", "mcp.json");
+  write(f, JSON.stringify({ mcpServers: { other: { headers: { Authorization: "Bearer x" } } } }));
+  fs.chmodSync(f, 0o600);
+  assert.equal(editJsonFile(f, (o) => { o.extra = 1; }), "updated");
+  assert.equal(fs.statSync(f).mode & 0o777, 0o600);
+  fs.chmodSync(f, 0o640);
+  writeAtomic(f, "{}\n");
+  assert.equal(fs.statSync(f).mode & 0o777, 0o640);
+  writeAtomic(f, "{}\n", 0o600);
+  assert.equal(fs.statSync(f).mode & 0o777, 0o600, "an explicit mode still wins");
 });

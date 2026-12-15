@@ -26,12 +26,25 @@ export function readText(file: string): string | null {
   }
 }
 
-/** Write via a temp file and rename, so a crash never leaves half a file. */
+/**
+ * Write via a temp file and rename, so a crash never leaves half a file.
+ * Without an explicit mode an existing file keeps its permissions (an agent
+ * config holding other servers' tokens may be 0600); a new one gets the
+ * usual default.
+ */
 export function writeAtomic(file: string, content: string, mode?: number): void {
   fs.mkdirSync(path.dirname(file), { recursive: true });
+  let keep = mode;
+  if (keep === undefined) {
+    try {
+      keep = fs.statSync(file).mode & 0o7777;
+    } catch {
+      // new file
+    }
+  }
   const tmp = path.join(path.dirname(file), `.${path.basename(file)}.${crypto.randomBytes(6).toString("hex")}.tmp`);
-  fs.writeFileSync(tmp, content, mode === undefined ? undefined : { mode });
-  if (mode !== undefined) fs.chmodSync(tmp, mode);
+  fs.writeFileSync(tmp, content, keep === undefined ? undefined : { mode: keep });
+  if (keep !== undefined) fs.chmodSync(tmp, keep);
   fs.renameSync(tmp, file);
 }
 
