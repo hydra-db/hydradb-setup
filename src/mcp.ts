@@ -18,6 +18,10 @@ export function launcherCommand(): [string, string[]] {
 
 export async function runMcp(dir: string, env: Env, stderr: (s: string) => void): Promise<number> {
   const creds = resolveCreds(dir, env);
+  if (creds.blocked) {
+    stderr(`hydradb mcp: ${creds.blocked}\n`);
+    return 1;
+  }
   if (!creds.apiKey) {
     stderr(
       "hydradb mcp: no HydraDB API key found for this folder.\n" +

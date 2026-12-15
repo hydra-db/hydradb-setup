@@ -6,7 +6,7 @@
  * No command ever prints an API key.
  */
 import path from "node:path";
-import { baseUrl as resolveBase, deleteLogin, homeDir, keyIdOf, maskKey, readLogin, configFile, type Env } from "./config";
+import { apiBase, deleteLogin, homeDir, keyIdOf, maskKey, readLogin, configFile, type Env } from "./config";
 import { display } from "./fsutil";
 import { login } from "./login";
 import { formatInit, InitError, runInit } from "./init";
@@ -171,12 +171,12 @@ export async function run(argv: string[], io: Io): Promise<number> {
         return 0;
       }
       case "doctor": {
-        const r = await runDoctor({ dir, env: io.env, fetchFn: io.fetchFn });
+        const r = await runDoctor({ dir, env: io.env, fetchFn: io.fetchFn, baseFlag: str(flags["base-url"]) });
         emit(formatDoctor(r), r);
         return r.ok ? 0 : 1;
       }
       case "status": {
-        const c = resolveCreds(dir, io.env);
+        const c = resolveCreds(dir, io.env, str(flags["base-url"]));
         const lg = readLogin(io.env);
         const link = readLink(dir);
         const tooling = detectTooling(dir, home);
@@ -189,6 +189,7 @@ export async function run(argv: string[], io: Io): Promise<number> {
           database: c.database,
           key: maskKey(c.apiKey),
           key_from: c.from.apiKey,
+          key_withheld: c.blocked,
           base_url: c.baseUrl,
           agents: tooling,
           project_keys: (lg?.project_keys ?? []).map((k) => ({ api_key_id: k.api_key_id, label: k.label, folder: display(k.folder, home, dir), created_at: k.created_at })),
@@ -197,7 +198,7 @@ export async function run(argv: string[], io: Io): Promise<number> {
           [
             `Signed in: ${lg ? `yes${lg.email ? ` (${lg.email})` : ""}` : "no"}`,
             `Folder linked: ${link ? `${link.database}${link.workspace_id ? ` in ${link.workspace_id}` : ""}` : "no (run init)"}`,
-            `Key: ${maskKey(c.apiKey)}${c.from.apiKey ? ` from ${c.from.apiKey}` : ""}`,
+            `Key: ${maskKey(c.apiKey)}${c.from.apiKey ? ` from ${c.from.apiKey}` : ""}${c.blocked ? `\n  ${c.blocked}` : ""}`,
             `API: ${c.baseUrl}`,
             `Agent tooling found: ${tooling.length ? tooling.join(", ") : "none"}`,
             `Folder keys made on this computer: ${obj.project_keys.length ? "" : "none"}`,
@@ -225,7 +226,7 @@ export async function run(argv: string[], io: Io): Promise<number> {
         const revoked: { api_key_id: string; label: string; ok: boolean; error?: string }[] = [];
         let failed = false;
         if (flags.revoke === true) {
-          const api = new HydraApi(resolveBase(io.env, str(flags["base-url"]) ?? lg.base_url), lg.api_key, io.fetchFn);
+          const api = new HydraApi(apiBase(io.env, str(flags["base-url"]), lg), lg.api_key, io.fetchFn);
           // Folder keys first: they can only be revoked with the login key.
           for (const k of keys) {
             const r = await api.revokeKey(k.api_key_id);

@@ -59,6 +59,23 @@ export function baseUrl(env: Env, flag?: string): string {
   return trimSlash(flag || env.HYDRADB_BASE_URL || DEFAULT_BASE_URL);
 }
 
+/**
+ * The API URL for a command that signs requests with the saved login:
+ * --base-url, then HYDRADB_BASE_URL, then the server the login was made for.
+ */
+export function apiBase(env: Env, flag: string | undefined, login: { base_url?: string } | null | undefined): string {
+  return trimSlash(flag || env.HYDRADB_BASE_URL || login?.base_url || DEFAULT_BASE_URL);
+}
+
+/** True when two URLs share scheme, host and port. */
+export function sameOrigin(a: string, b: string): boolean {
+  try {
+    return new URL(a).origin === new URL(b).origin;
+  } catch {
+    return false;
+  }
+}
+
 function trimSlash(u: string): string {
   return u.replace(/\/+$/, "");
 }

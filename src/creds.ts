@@ -9,13 +9,18 @@
  *
  * Each field is taken from the first source that has it, so a project's
  * database wins over the login's while the login can still supply the key.
+ * An explicit --base-url outranks all of them.
+ *
+ * The saved login key is only ever sent to the server it was made for. A
+ * repository (its env files or .hydradb) can point at another server for its
+ * own key, but never borrow the login key for it.
  */
 import path from "node:path";
-import { baseUrl as defaultBase, readLogin, type Env } from "./config";
+import { baseUrl as defaultBase, readLogin, sameOrigin, type Env } from "./config";
 import { readText } from "./fsutil";
 import { parseDotenv, readLink } from "./project";
 
-export type Source = "env" | ".env.local" | ".env" | ".hydradb" | "login";
+export type Source = "flag" | "env" | ".env.local" | ".env" | ".hydradb" | "login";
 
 export type Creds = {
   apiKey?: string;
@@ -23,10 +28,15 @@ export type Creds = {
   collection?: string;
   baseUrl: string;
   from: { apiKey?: Source; database?: Source; collection?: Source; baseUrl?: Source };
+  /** Why the saved login key was withheld (a repository named another server). */
+  blocked?: string;
 };
 
-export function resolveCreds(dir: string, env: Env): Creds {
+const REPO_SOURCES: readonly Source[] = [".env.local", ".env", ".hydradb"];
+
+export function resolveCreds(dir: string, env: Env, baseFlag?: string): Creds {
   const layers: { src: Source; vals: Record<string, string | undefined> }[] = [];
+  if (baseFlag) layers.push({ src: "flag", vals: { baseUrl: baseFlag } });
   layers.push({
     src: "env",
     vals: {
@@ -62,6 +72,11 @@ export function resolveCreds(dir: string, env: Env): Creds {
     }
   }
   out.baseUrl = out.baseUrl.replace(/\/+$/, "");
+  if (login && out.from.apiKey === "login" && out.from.baseUrl && REPO_SOURCES.includes(out.from.baseUrl) && !sameOrigin(out.baseUrl, login.base_url)) {
+    out.blocked = `This folder's ${out.from.baseUrl} points at ${out.baseUrl}, but your saved sign-in is for ${login.base_url}, so its key was not sent there. Put a key for that server in HYDRADB_API_KEY, or remove the base URL from ${out.from.baseUrl}.`;
+    delete out.apiKey;
+    delete out.from.apiKey;
+  }
   return out;
 }
 

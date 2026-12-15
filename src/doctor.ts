@@ -15,6 +15,8 @@ export async function runDoctor(o: {
   dir: string;
   env: Env;
   fetchFn: FetchFn;
+  /** --base-url: outranks HYDRADB_BASE_URL, the folder's settings and the login's. */
+  baseFlag?: string;
   sleep?: (ms: number) => Promise<void>;
   indexTimeoutMs?: number;
   now?: () => number;
@@ -24,7 +26,11 @@ export async function runDoctor(o: {
   const checks: Check[] = [];
   const done = (ok: boolean, extra: Partial<DoctorResult> = {}): DoctorResult => ({ ok, checks, ...extra });
 
-  const c = resolveCreds(o.dir, o.env);
+  const c = resolveCreds(o.dir, o.env, o.baseFlag);
+  if (c.blocked) {
+    checks.push({ name: "key", ok: false, detail: c.blocked });
+    return done(false);
+  }
   if (!c.apiKey) {
     checks.push({ name: "key", ok: false, detail: "No API key found (env, .env.local, .env or ~/.hydradb/config.json). Run `npx -y @hydradb/cli@latest login`." });
     return done(false);

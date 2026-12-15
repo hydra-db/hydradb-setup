@@ -17,7 +17,7 @@
  */
 import path from "node:path";
 import { HydraApi, type FetchFn } from "./api";
-import { baseUrl as resolveBase, forgetProjectKey, keyIdOf, readLogin, type Env } from "./config";
+import { apiBase, forgetProjectKey, keyIdOf, readLogin, type Env } from "./config";
 import { readText } from "./fsutil";
 import { parseDotenv, removeEnvVar } from "./project";
 
@@ -64,7 +64,7 @@ export async function runUnlink(o: { dir: string; env: Env; fetchFn: FetchFn; ba
     return { ok: false, outcome: "refused", env_file: found.name, message: `The HYDRADB_API_KEY in ${found.name} doesn't look like a HydraDB key. Nothing changed.` };
   }
   const label = record?.api_key_id === id ? record.label : undefined;
-  const api = new HydraApi(resolveBase(o.env, o.baseFlag ?? lg.base_url), lg.api_key, o.fetchFn);
+  const api = new HydraApi(apiBase(o.env, o.baseFlag, lg), lg.api_key, o.fetchFn);
   const r = await api.revokeKey(id);
   if (r.ok || (r.error.status === 404 && record?.api_key_id === id)) {
     removeEnvVar(file, "HYDRADB_API_KEY");

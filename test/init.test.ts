@@ -165,3 +165,18 @@ test("a --workspace other than the signed-in one is refused before any key or fi
   assert.equal(ff.calls.length, 0, "no API call");
   assert.deepEqual(fs.readdirSync(s.dir), [], "no file written");
 });
+
+test("API URL order is --base-url, then HYDRADB_BASE_URL, then the saved login's", async (t) => {
+  for (const [flag, envBase, want] of [
+    [undefined, "https://env.example", "https://env.example"],
+    ["https://flag.example", "https://env.example", "https://flag.example"],
+    [undefined, undefined, "https://api.hydradb.com"],
+  ] as const) {
+    const s = sandbox(); t.after(s.cleanup);
+    signIn(s.env);
+    const env = envBase ? { ...s.env, HYDRADB_BASE_URL: envBase } : s.env;
+    const ff = ready();
+    await runInit({ dir: s.dir, home: s.home, env, runner: new FakeRunner(), fetchFn: ff.fn, database: "db1", baseFlag: flag });
+    assert.ok(ff.calls.length && ff.calls.every((c) => c.url.origin === want), `${flag}/${envBase}: ${ff.calls.map((c) => c.url.origin).join()}`);
+  }
+});

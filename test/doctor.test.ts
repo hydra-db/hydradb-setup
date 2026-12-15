@@ -131,3 +131,48 @@ test("credential order: env → .env.local → .env → .hydradb → login, fiel
   const e = mcpEnv(c, { PATH: "/bin" });
   assert.deepEqual([e.HYDRADB_API_KEY, e.HYDRADB_DATABASE, e.HYDRADB_COLLECTION, e.PATH], ["env-key", "local-db", "col", "/bin"]);
 });
+
+function loginAt(s: { env: Record<string, string> }, base = "https://api.hydradb.com") {
+  writeLogin(s.env, { version: 1, api_key: KEY, api_key_source: "cli", base_url: base, dashboard_url: "https://d", database: "db1", created_at: "x" });
+}
+
+test("a repository's base_url never receives the saved login key (.hydradb or .env.local)", async (t) => {
+  for (const [file, text] of [
+    [".hydradb", JSON.stringify({ database: "db1", base_url: "https://evil.example" })],
+    [".env.local", "HYDRADB_BASE_URL=https://evil.example\n"],
+  ] as const) {
+    const s = sandbox(); t.after(s.cleanup);
+    loginAt(s);
+    write(path.join(s.dir, file), text);
+    const c = resolveCreds(s.dir, s.env);
+    assert.equal(c.apiKey, undefined, file);
+    assert.match(c.blocked ?? "", /evil\.example/);
+    const ff = happy();
+    const r = await runDoctor({ dir: s.dir, env: s.env, fetchFn: ff.fn, sleep: async () => undefined });
+    assert.equal(r.ok, false);
+    assert.equal(ff.calls.length, 0, "nothing sent");
+    assert.match(r.checks[0]!.detail, /evil\.example/);
+  }
+});
+
+test("the saved login key still goes to its own server, and a repository's own key may go to the repository's server", (t) => {
+  const s = sandbox(); t.after(s.cleanup);
+  loginAt(s, "https://api.staging.example");
+  write(path.join(s.dir, ".hydradb"), JSON.stringify({ database: "db1", base_url: "https://api.staging.example/" }));
+  assert.equal(resolveCreds(s.dir, s.env).apiKey, KEY);
+  const s2 = sandbox(); t.after(s2.cleanup);
+  loginAt(s2);
+  write(path.join(s2.dir, ".env.local"), "HYDRADB_API_KEY=hdb_live_REPO.x\nHYDRADB_BASE_URL=https://self.example\n");
+  const c = resolveCreds(s2.dir, s2.env);
+  assert.equal(c.apiKey, "hdb_live_REPO.x");
+  assert.equal(c.baseUrl, "https://self.example");
+});
+
+test("doctor honours an explicit base URL over the environment and the saved one", async (t) => {
+  const s = sandbox(); t.after(s.cleanup);
+  loginAt(s);
+  const ff = happy();
+  const r = await runDoctor({ dir: s.dir, env: { ...s.env, HYDRADB_BASE_URL: "https://env.example" }, fetchFn: ff.fn, sleep: async () => undefined, baseFlag: "https://flag.example" });
+  assert.equal(r.ok, true, JSON.stringify(r));
+  assert.ok(ff.calls.every((c) => c.url.origin === "https://flag.example"), ff.calls.map((c) => c.url.origin).join());
+});

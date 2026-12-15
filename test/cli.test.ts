@@ -141,3 +141,15 @@ test("logout --revoke reports a failure and exits 1, but still signs out", async
   await run(["status", "--json"], h2.io);
   assert.equal(JSON.parse(h2.out.join("")).signed_in, false);
 });
+
+test("doctor and status take --base-url", async (t) => {
+  const s = sandbox(); t.after(s.cleanup);
+  writeLogin(s.env, { version: 1, api_key: KEY, api_key_source: "cli", base_url: "https://api.hydradb.com", dashboard_url: "https://d", database: "db1", created_at: "x" });
+  const ff = fakeFetch({});
+  const h = io(s, ff.fn);
+  await run(["doctor", "--json", "--base-url", "https://flag.example"], h.io);
+  assert.ok(ff.calls.length && ff.calls.every((c) => c.url.origin === "https://flag.example"), ff.calls.map((c) => c.url.origin).join());
+  const h2 = io(s);
+  await run(["status", "--json", "--base-url", "https://flag.example"], h2.io);
+  assert.equal(JSON.parse(h2.out.join("")).base_url, "https://flag.example");
+});

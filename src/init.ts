@@ -6,7 +6,7 @@
 import path from "node:path";
 import fs from "node:fs";
 import os from "node:os";
-import { baseUrl as resolveBase, keyIdOf, readLogin, recordProjectKey, sanitizeDeviceName, type Env, type LoginConfig } from "./config";
+import { apiBase, keyIdOf, readLogin, recordProjectKey, sanitizeDeviceName, type Env, type LoginConfig } from "./config";
 import { display, type Change } from "./fsutil";
 import { HydraApi, type FetchFn } from "./api";
 import { applyPlan, isAgentId, plan, type AgentId } from "./agents";
@@ -98,7 +98,7 @@ export async function runInit(o: InitOptions): Promise<InitResult> {
       `You are signed in to workspace ${login.workspace_id}, but this setup is for ${o.workspace}. Nothing was changed. Sign in to that workspace with \`npx -y @hydradb/cli@latest login --workspace ${o.workspace}\`, then run init again.`,
     );
   }
-  const base = resolveBase(o.env, o.baseFlag ?? login?.base_url);
+  const base = apiBase(o.env, o.baseFlag, login);
   const shown = (p: string) => display(p, o.home, o.dir);
   const info = detectProject(o.dir);
 
