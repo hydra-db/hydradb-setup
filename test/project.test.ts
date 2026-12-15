@@ -156,3 +156,23 @@ test("pip projects: the SDK goes into requirements.txt, else pyproject's [projec
   write(path.join(u.dir, "uv.lock"), "");
   assert.equal(recordPythonDependency(u.dir, detectProject(u.dir)), null, "uv add records it itself");
 });
+
+test("parseDotenv: inline comments are not part of the value; # inside quotes is kept", () => {
+  assert.deepEqual(
+    parseDotenv('A=key # project\nB="quoted # not a comment" # comment\nC=\'single\' # c\nD=a#b\nE="esc \\" quote" #x\n'),
+    { A: "key", B: "quoted # not a comment", C: "single", D: "a#b", E: 'esc \\" quote' },
+  );
+});
+
+test("env writer --force: duplicate assignments collapse to the new value (the last one is the one readers use)", (t) => {
+  const s = sandbox(); t.after(s.cleanup);
+  const f = path.join(s.dir, ".env.local");
+  write(f, "HYDRADB_API_KEY=old1\nOTHER=1\nHYDRADB_API_KEY=old2\n");
+  const r = upsertEnvFile(f, [{ key: "HYDRADB_API_KEY", value: "new" }], true);
+  assert.deepEqual(r.replaced, ["HYDRADB_API_KEY"]);
+  assert.equal(read(f), "OTHER=1\nHYDRADB_API_KEY=new\n");
+  assert.equal(parseDotenv(read(f)).HYDRADB_API_KEY, "new");
+  write(f, "HYDRADB_API_KEY=new\nHYDRADB_API_KEY=old\n");
+  const kept = upsertEnvFile(f, [{ key: "HYDRADB_API_KEY", value: "new" }]);
+  assert.deepEqual(kept.kept, ["HYDRADB_API_KEY"], "without --force the effective (last) value is compared");
+});

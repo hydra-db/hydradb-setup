@@ -137,7 +137,11 @@ export async function installSdk(dir: string, info: ProjectInfo, runner: Runner)
 
 export type EnvLine = { key: string; value: string };
 
-/** Parse KEY=VALUE lines; quotes stripped; comments and blanks ignored. */
+/**
+ * Parse KEY=VALUE lines the way dotenv does: a quoted value ends at its
+ * closing quote (a `#` inside is kept); in an unquoted value, ` #` starts a
+ * comment. Comment lines and blanks are ignored; a repeated key's last value wins.
+ */
 export function parseDotenv(text: string): Record<string, string> {
   const out: Record<string, string> = {};
   for (const raw of text.split(/\r?\n/)) {
@@ -145,11 +149,23 @@ export function parseDotenv(text: string): Record<string, string> {
     if (!line || line.startsWith("#")) continue;
     const m = /^(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*)$/.exec(line);
     if (!m) continue;
-    let v = m[2]!.trim();
-    if ((v.startsWith('"') && v.endsWith('"')) || (v.startsWith("'") && v.endsWith("'"))) v = v.slice(1, -1);
-    out[m[1]!] = v;
+    out[m[1]!] = dotenvValue(m[2]!);
   }
   return out;
+}
+
+function dotenvValue(raw: string): string {
+  const q = raw[0];
+  if (q === '"' || q === "'" || q === "`") {
+    for (let i = 1; i < raw.length; i++) {
+      if (raw[i] === "\\" && q === '"') {
+        i++;
+        continue;
+      }
+      if (raw[i] === q) return raw.slice(1, i);
+    }
+  }
+  return raw.replace(/\s+#.*$/, "").trim();
 }
 
 export type EnvWriteResult = {
@@ -173,16 +189,20 @@ export function upsertEnvFile(file: string, vars: EnvLine[], force = false): Env
   const kept: string[] = [];
   const replaced: string[] = [];
   for (const { key, value } of vars) {
-    const idx = lines.findIndex((l) => new RegExp(`^\\s*(?:export\\s+)?${key}\\s*=`).test(l));
-    if (idx === -1) {
+    const re = new RegExp(`^\\s*(?:export\\s+)?${key}\\s*=`);
+    const at = lines.flatMap((l, i) => (re.test(l) ? [i] : []));
+    if (!at.length) {
       lines.push(`${key}=${value}`);
       added.push(key);
       continue;
     }
-    const current = parseDotenv(lines[idx]!)[key];
+    // Readers take the last assignment, so that is the one compared and replaced.
+    const last = at[at.length - 1]!;
+    const current = parseDotenv(lines[last]!)[key];
     if (current === value) continue;
     if (force) {
-      lines[idx] = `${key}=${value}`;
+      lines[last] = `${key}=${value}`;
+      for (const i of at.slice(0, -1).reverse()) lines.splice(i, 1);
       replaced.push(key);
     } else {
       kept.push(key);
