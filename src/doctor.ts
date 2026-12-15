@@ -2,7 +2,7 @@
  * `hydradb doctor`: is the key valid, is the database ready, and does a
  * memory survive a store → recall round trip. Errors come back in plain words.
  */
-import { HydraApi, type FetchFn, planLimitedMessage } from "./api";
+import { BILLING_CODES, explainError, HydraApi, type FetchFn } from "./api";
 import { maskKey, type Env } from "./config";
 import { resolveCreds } from "./creds";
 
@@ -68,12 +68,14 @@ export async function runDoctor(o: {
     checks.push({ name: "store", ok: false, detail: ing.error.explain });
     return done(false);
   }
-  // A refused item comes back inside a 200: with the starter credit spent the
-  // store is refused per item (PLAN_LIMITED). Stop here rather than wait out
-  // the indexing timeout for a memory that was never accepted.
+  // A refused item comes back inside a 200: with the starter credit spent, or
+  // a daily cap hit, the store is refused per item. Billing codes get the same
+  // words as the matching HTTP 402. Stop here rather than wait out the
+  // indexing timeout for a memory that was never accepted.
   const item = ing.data?.results?.[0];
-  if (item?.error_code === "PLAN_LIMITED") {
-    checks.push({ name: "store", ok: false, detail: planLimitedMessage() });
+  if (item?.error_code && (BILLING_CODES as readonly string[]).includes(item.error_code)) {
+    const e = explainError(402, { error: { code: item.error_code, message: item.error ?? undefined, details: item.details } });
+    checks.push({ name: "store", ok: false, detail: e.explain });
     return done(false);
   }
   if (item?.status === "failed") {

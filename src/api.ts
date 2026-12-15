@@ -101,7 +101,7 @@ export class HydraApi {
   }
 
   ingestMemory(database: string, collection: string, memory: { id: string; text: string }) {
-    return this.request<{ results?: { id?: string; source_id?: string; status?: string; error?: string | null; error_code?: string }[] }>("POST", "/context/ingest", {
+    return this.request<{ results?: { id?: string; source_id?: string; status?: string; error?: string | null; error_code?: string; details?: Record<string, unknown> }[] }>("POST", "/context/ingest", {
       form: {
         type: "memory",
         database,
@@ -153,6 +153,9 @@ export function localResetTime(raw: string | undefined): string | undefined {
   if (Number.isNaN(d.getTime())) return raw;
   return d.toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
 }
+
+/** Billing refusals: sent as HTTP 402, or per item inside a 200 ingest reply. */
+export const BILLING_CODES = ["PLAN_LIMITED", "DAILY_LIMIT", "DAILY_READ_LIMIT", "FREE_PLAN_DEPRECATED"] as const;
 
 /** Turn an error response into words a person (or their agent) can act on. */
 export function explainError(status: number, body: unknown, raw = ""): ApiError {

@@ -184,3 +184,14 @@ test("a connection that drops while the response body is read is a network error
   assert.equal(r.ok ? -1 : r.error.status, 0);
   assert.match(r.ok ? "" : r.error.explain, /Could not reach HydraDB/);
 });
+
+test("doctor: per-item daily limits and the ended Free plan get the same billing words as an HTTP 402", async (t) => {
+  const s = sandbox(); t.after(s.cleanup);
+  const item = (extra: Record<string, unknown>) => happy({ "POST /context/ingest": () => ok({ results: [{ id: "x", status: "failed", error: "limit", ...extra }] }) }).fn;
+  const daily = await runDoctor({ dir: s.dir, env: env(s), fetchFn: item({ error_code: "DAILY_LIMIT", details: { counter: "writes", used: 100, limit: 100, upgrade_url: "https://up.example" } }), sleep: async () => undefined });
+  assert.match(daily.checks.find((c) => c.name === "store")!.detail, /Daily writes limit reached \(100\/100\).*https:\/\/up\.example/);
+  const reads = await runDoctor({ dir: s.dir, env: env(s), fetchFn: item({ error_code: "DAILY_READ_LIMIT" }), sleep: async () => undefined });
+  assert.match(reads.checks.find((c) => c.name === "store")!.detail, /Daily reads limit reached; resets at midnight UTC/);
+  const free = await runDoctor({ dir: s.dir, env: env(s), fetchFn: item({ error_code: "FREE_PLAN_DEPRECATED" }), sleep: async () => undefined });
+  assert.match(free.checks.find((c) => c.name === "store")!.detail, /old Free plan/);
+});
