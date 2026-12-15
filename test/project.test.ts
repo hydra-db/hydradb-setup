@@ -113,3 +113,12 @@ test("editing an existing config keeps its permissions (a 0600 file stays 0600)"
   writeAtomic(f, "{}\n", 0o600);
   assert.equal(fs.statSync(f).mode & 0o777, 0o600, "an explicit mode still wins");
 });
+
+test("gitignore: an entry negated by a later !line is added again at the end", (t) => {
+  const s = sandbox(); t.after(s.cleanup);
+  write(path.join(s.dir, ".gitignore"), ".env\n!.env\n");
+  const g = ensureGitignore(s.dir, [".env"]);
+  assert.deepEqual(g.added, [".env"]);
+  assert.match(read(path.join(s.dir, ".gitignore")), /!\.env\n(.*\n)*\.env\n$/);
+  assert.equal(ensureGitignore(s.dir, [".env"]).action, "unchanged");
+});

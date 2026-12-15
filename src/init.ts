@@ -10,7 +10,7 @@ import { apiBase, forgetProjectKey, keyIdOf, readLogin, recordProjectKey, signIn
 import { display, type Change } from "./fsutil";
 import { HydraApi, type FetchFn } from "./api";
 import { applyPlan, isAgentId, plan, type AgentId } from "./agents";
-import { detectProject, ensureGitignore, installSdk, parseDotenv, upsertEnvFile, writeLink, type EnvLine } from "./project";
+import { detectProject, ensureGitignore, installSdk, notIgnoredByGit, parseDotenv, trackedByGit, upsertEnvFile, writeLink, type EnvLine } from "./project";
 import { readText } from "./fsutil";
 import type { Runner } from "./runner";
 
@@ -101,6 +101,37 @@ export async function runInit(o: InitOptions): Promise<InitResult> {
   const base = apiBase(o.env, o.baseFlag, login);
   const shown = (p: string) => display(p, o.home, o.dir);
   const info = detectProject(o.dir);
+  const agent = o.agent as AgentId | undefined;
+
+  // Key files must stay out of git, checked before any key exists: a file git
+  // already tracks would carry the key into the next commit whatever
+  // .gitignore says, and a later `!rule` can un-ignore it.
+  const ignore = [
+    ...(o.keyFromEnv ? [] : [info.envFile]),
+    ...(agent ? plan(agent, { dir: o.dir, home: o.home, database, workspaceId, apiKey: undefined, keyFromEnv: !!o.keyFromEnv, runner: o.runner }).gitignore : []),
+  ];
+  let gitignored: ReturnType<typeof ensureGitignore> | null = null;
+  if (ignore.length) {
+    const tracked = await trackedByGit(o.dir, ignore, o.runner);
+    if (tracked?.length) {
+      const list = tracked.join(" ");
+      throw new InitError(
+        `${tracked.join(", ")} ${tracked.length === 1 ? "is" : "are"} tracked by git, so a key written there would go into your next commit. Nothing was changed. Stop tracking ${tracked.length === 1 ? "it" : "them"} with \`git rm --cached ${list}\` (the file stays on disk), then run init again.`,
+      );
+    }
+    gitignored = ensureGitignore(o.dir, ignore);
+    if (tracked) {
+      let open = await notIgnoredByGit(o.dir, ignore, o.runner);
+      if (open.length) {
+        const again = ensureGitignore(o.dir, open, open);
+        gitignored = { action: again.action === "unchanged" ? gitignored.action : again.action === "created" ? "created" : "updated", added: [...gitignored.added, ...again.added] };
+        open = await notIgnoredByGit(o.dir, ignore, o.runner);
+      }
+      if (open.length) {
+        throw new InitError(`git still doesn't ignore ${open.join(", ")} after .gitignore was updated (another ignore rule un-ignores it). Fix that so the key file is ignored, then run init again. No key was made.`);
+      }
+    }
+  }
 
   // The folder's own key. One login per computer, one key per folder: the
   // login key only asks the API for a folder key and is never written into a
@@ -182,16 +213,14 @@ export async function runInit(o: InitOptions): Promise<InitResult> {
     if (r.kept.includes("HYDRADB_API_KEY")) warnings.push(`${info.envFile} already had a different HYDRADB_API_KEY; it was kept. Pass --force to replace it.`);
   }
 
-  // 3. Agent plan (needs to know its gitignore lines before the .gitignore step).
-  const agent = o.agent as AgentId | undefined;
+  // 3. Agent plan.
   const pl = agent
     ? plan(agent, { dir: o.dir, home: o.home, database, workspaceId, apiKey: o.keyFromEnv ? undefined : apiKey, keyFromEnv: !!o.keyFromEnv, runner: o.runner })
     : null;
 
-  // 4. .gitignore.
-  const ignore = [...(o.keyFromEnv ? [] : [info.envFile]), ...(pl?.gitignore ?? [])];
-  if (ignore.length) {
-    const g = ensureGitignore(o.dir, ignore);
+  // 4. .gitignore (updated before any key was made, above).
+  if (gitignored) {
+    const g = gitignored;
     changes.push({ path: ".gitignore", action: g.action, note: g.added.length ? `+${g.added.length} line${g.added.length === 1 ? "" : "s"}` : "already ignores the key files" });
   }
 

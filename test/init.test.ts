@@ -4,7 +4,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { runInit, refuseDir, InitError, formatInit } from "../src/init";
 import { readLogin, writeLogin } from "../src/config";
-import { FakeRunner } from "../src/runner";
+import { FakeRunner, RealRunner } from "../src/runner";
 import { sandbox, read, write, fakeFetch, KEY } from "./helpers";
 
 const ready = () => fakeFetch({ "GET /databases/status": () => ({ status: 200, body: { success: true, data: { database: "db1", infra: { ready_for_ingestion: true } } } }) });
@@ -202,4 +202,50 @@ test("init --force rotates the folder key: the old one is revoked, or kept on re
   const r = await go();
   assert.deepEqual(readLogin(s.env)!.project_keys!.map((k) => k.api_key_id), ["hdb_live_P2", "hdb_live_P3"], "the live old key stays on record");
   assert.match(r.warnings.join(" "), /previous key .* still works/);
+});
+
+/** Fake package managers and agent CLIs, real git. */
+class GitRunner extends FakeRunner {
+  private readonly real = new RealRunner(process.env);
+  override async which(bin: string) { return bin === "git" ? this.real.which(bin) : super.which(bin); }
+  override async run(bin: string, args: string[], opts: { cwd?: string } = {}) { return bin === "git" ? this.real.run(bin, args, opts) : super.run(bin, args, opts); }
+}
+async function git(dir: string, ...args: string[]) {
+  const r = await new RealRunner(process.env).run("git", args, { cwd: dir });
+  assert.equal(r.code, 0, r.stderr);
+}
+
+test("an env file already tracked by git is refused before any key is made", async (t) => {
+  const s = sandbox(); t.after(s.cleanup);
+  signIn(s.env);
+  await git(s.dir, "init", "-q");
+  write(path.join(s.dir, ".env.local"), "OTHER=1\n");
+  await git(s.dir, "add", ".env.local");
+  const ff = withKeys();
+  await assert.rejects(
+    runInit({ dir: s.dir, home: s.home, env: s.env, runner: new GitRunner(), fetchFn: ff.fn, database: "db1", noSdk: true }),
+    (e: Error) => e instanceof InitError && /\.env\.local is tracked by git/.test(e.message) && /git rm --cached \.env\.local/.test(e.message),
+  );
+  assert.equal(ff.posts.length, 0, "no key made");
+  assert.equal(read(path.join(s.dir, ".env.local")), "OTHER=1\n");
+});
+
+test("the Claude plugin's key file is checked too", async (t) => {
+  const s = sandbox(); t.after(s.cleanup);
+  signIn(s.env);
+  await git(s.dir, "init", "-q");
+  write(path.join(s.dir, ".hydradb-plugin.local.json"), "{}\n");
+  await git(s.dir, "add", ".hydradb-plugin.local.json");
+  await assert.rejects(runInit({ dir: s.dir, home: s.home, env: s.env, runner: new GitRunner(), fetchFn: withKeys().fn, database: "db1", noSdk: true, agent: "claude-code" }), /\.hydradb-plugin\.local\.json is tracked by git/);
+});
+
+test("a later !rule that un-ignores the env file is overridden, and git confirms it is ignored before the key is written", async (t) => {
+  const s = sandbox(); t.after(s.cleanup);
+  signIn(s.env);
+  await git(s.dir, "init", "-q");
+  write(path.join(s.dir, ".gitignore"), ".env.local\n!*.local\n");
+  const r = await runInit({ dir: s.dir, home: s.home, env: s.env, runner: new GitRunner(), fetchFn: withKeys().fn, database: "db1", noSdk: true });
+  assert.equal(r.ok, true);
+  const ci = await new RealRunner(process.env).run("git", ["check-ignore", "-q", ".env.local"], { cwd: s.dir });
+  assert.equal(ci.code, 0, "ignored");
 });

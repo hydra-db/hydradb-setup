@@ -167,18 +167,50 @@ export function removeEnvVar(file: string, key: string): Action {
 
 // ---------------------------------------------------------------- .gitignore
 
-export function ensureGitignore(dir: string, entries: string[]): { action: Action; added: string[] } {
+/**
+ * Make sure .gitignore ignores each entry. An entry counts as present only
+ * when its last mention is not a `!entry` negation; `reassert` entries are
+ * appended again regardless (used when git itself says the file is still not
+ * ignored, e.g. because of a wildcard negation further down).
+ */
+export function ensureGitignore(dir: string, entries: string[], reassert: string[] = []): { action: Action; added: string[] } {
   const file = path.join(dir, ".gitignore");
   const before = readText(file);
   const eol = eolOf(before);
-  const present = new Set((before ?? "").split(/\r?\n/).map((l) => l.trim()));
-  const missing = entries.filter((e) => !present.has(e) && !present.has(`/${e}`));
+  const lines = (before ?? "").split(/\r?\n/).map((l) => l.trim());
+  const ignored = (e: string) => {
+    let on = false;
+    for (const l of lines) {
+      if (l === e || l === `/${e}`) on = true;
+      else if (l === `!${e}` || l === `!/${e}`) on = false;
+    }
+    return on;
+  };
+  const missing = entries.filter((e) => !ignored(e) || reassert.includes(e));
   if (!missing.length) return { action: "unchanged", added: [] };
   let text = before ?? "";
   if (text && !text.endsWith("\n")) text += eol;
   if (text) text += eol;
   text += ["# HydraDB (keys stay out of git)", ...missing].join(eol) + eol;
   return { action: writeIfChanged(file, text), added: missing };
+}
+
+/** Which of `files` git tracks in `dir`; null when git is missing or `dir` is not in a repository. */
+export async function trackedByGit(dir: string, files: string[], runner: Runner): Promise<string[] | null> {
+  if (!files.length || !(await runner.which("git"))) return null;
+  const r = await runner.run("git", ["ls-files", "--", ...files], { cwd: dir });
+  if (r.code !== 0) return null;
+  return r.stdout.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+}
+
+/** Which of `files` git would not ignore (git check-ignore exits 1 for those). */
+export async function notIgnoredByGit(dir: string, files: string[], runner: Runner): Promise<string[]> {
+  const out: string[] = [];
+  for (const f of files) {
+    const r = await runner.run("git", ["check-ignore", "-q", "--", f], { cwd: dir });
+    if (r.code === 1) out.push(f);
+  }
+  return out;
 }
 
 // ---------------------------------------------------------------- .hydradb
