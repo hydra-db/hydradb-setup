@@ -61,4 +61,4 @@ npm run typecheck
 npm run build       # dist/
 ```
 
-`docs/prompt.md` is the hosted instruction file the dashboard prompt points at.
+`docs/prompt.md` is the hosted setup page the dashboard prompt points at. Keep it written as documentation, not as orders to an agent: some agents refuse a web page that gives them orders.
