@@ -1,0 +1,361 @@
+/**
+ * Agent installers for `hydradb init --agent <id>`, one per row of
+ * tickets/onboarding-agent-first/agents-matrix.md.
+ *
+ * Each installer is a pure `plan` (a list of steps) and one shared `apply`.
+ * A command step (an agent's own CLI) runs only when that binary is on PATH
+ * and the step is not already done; otherwise its file-edit fallback runs.
+ * Every MCP entry is the launcher `npx -y hydradb@0 mcp`, which reads the key
+ * at start-up: no agent config file ever holds a key.
+ */
+import path from "node:path";
+import { child, editJsonFile, exists, JsonEditError, readText, upsertMarkedBlock, writeIfChanged, eolOf, type Action, type Change } from "../fsutil";
+import type { Runner } from "../runner";
+import { copilotInstructions, cursorRule, LAUNCHER, projectNote, SKILL_MD } from "./content";
+
+export const AGENT_IDS = [
+  "claude-code",
+  "codex",
+  "cursor",
+  "vscode",
+  "copilot-cli",
+  "copilot-agent",
+  "windsurf",
+  "gemini",
+  "openclaw",
+  "generic",
+] as const;
+export type AgentId = (typeof AGENT_IDS)[number];
+
+export function isAgentId(v: string): v is AgentId {
+  return (AGENT_IDS as readonly string[]).includes(v);
+}
+
+export type InstallContext = {
+  dir: string;
+  home: string;
+  database: string;
+  workspaceId?: string;
+  /** Present only when the key may be written to the interim plugin file. */
+  apiKey?: string;
+  /** Cloud agent: the key is already in the environment; nothing local to the user's machine. */
+  keyFromEnv: boolean;
+  runner: Runner;
+};
+
+export type Step =
+  | { kind: "json"; file: string; note: string; edit: (o: Record<string, unknown>) => void }
+  | { kind: "file"; file: string; note: string; content: string; mode?: number }
+  | { kind: "block"; file: string; note: string; body: string }
+  | { kind: "toml-table"; file: string; note: string; header: string; body: string }
+  | { kind: "only-if-exists"; file: string; step: Step }
+  | { kind: "if-binary"; bin: string; step: Step }
+  | { kind: "command"; bin: string; args: string[]; note: string; done?: () => boolean; fallback: Step[]; missingNote?: string };
+
+export type Plan = {
+  agent: AgentId;
+  /** Checklist label, matching the dashboard catalog. */
+  tooling: string;
+  steps: Step[];
+  /** Lines `init` must add to .gitignore for this agent. */
+  gitignore: string[];
+  restart: string;
+  nextSteps: string[];
+};
+
+const MCP_JSON_SNIPPET = JSON.stringify({ mcpServers: { hydradb: { ...LAUNCHER } } }, null, 2);
+
+function setServer(container: string, entry: Record<string, unknown>) {
+  return (o: Record<string, unknown>) => {
+    const servers = child(o, container);
+    const current = servers.hydradb;
+    if (JSON.stringify(current) === JSON.stringify(entry)) return;
+    servers.hydradb = entry;
+  };
+}
+
+const launcher = () => ({ command: LAUNCHER.command, args: [...LAUNCHER.args] });
+
+export function plan(agent: AgentId, ctx: InstallContext): Plan {
+  const p = (...parts: string[]) => path.join(ctx.dir, ...parts);
+  const h = (...parts: string[]) => path.join(ctx.home, ...parts);
+  const note = projectNote(ctx.database);
+  const skill = (file: string): Step => ({ kind: "file", file, note: "HydraDB skill", content: SKILL_MD });
+
+  switch (agent) {
+    case "claude-code": {
+      const settings = h(".claude", "settings.json");
+      const steps: Step[] = [
+        { kind: "json", file: p(".mcp.json"), note: 'MCP server "hydradb" (launcher, no key; safe to commit)', edit: setServer("mcpServers", { type: "stdio", ...launcher() }) },
+        { kind: "block", file: p("CLAUDE.md"), note: "HydraDB section", body: note },
+      ];
+      if (!ctx.keyFromEnv) {
+        const enabled = () => {
+          const text = readText(settings);
+          if (!text) return false;
+          try {
+            return (JSON.parse(text) as { enabledPlugins?: Record<string, unknown> }).enabledPlugins?.["hydradb@hydradb"] === true;
+          } catch {
+            return false;
+          }
+        };
+        const fallback: Step = {
+          kind: "json",
+          file: settings,
+          note: "added the hydradb marketplace, enabled hydradb@hydradb",
+          edit: (o) => {
+            const mk = child(o, "extraKnownMarketplaces");
+            if (!mk.hydradb) mk.hydradb = { source: { source: "github", repo: "hydra-db/hydradb-claude-code" } };
+            child(o, "enabledPlugins")["hydradb@hydradb"] = true;
+          },
+        };
+        steps.unshift(
+          { kind: "command", bin: "claude", args: ["plugin", "marketplace", "add", "hydra-db/hydradb-claude-code"], note: "HydraDB marketplace", done: enabled, fallback: [] },
+          { kind: "command", bin: "claude", args: ["plugin", "install", "hydradb@hydradb", "--scope", "user", "--yes"], note: "Claude Code plugin hydradb@hydradb (skills, hooks) at user level", done: enabled, fallback: [fallback] },
+        );
+        if (ctx.apiKey) {
+          steps.push({
+            kind: "file",
+            file: p(".hydradb-plugin.local.json"),
+            note: "interim plugin config (git-ignored) until the plugin reads .env.local",
+            content: JSON.stringify({ apiKey: ctx.apiKey, tenantId: ctx.database }, null, 2) + "\n",
+            mode: 0o600,
+          });
+        }
+      }
+      return {
+        agent,
+        tooling: "Claude Code plugin: skills, hooks and MCP",
+        steps,
+        gitignore: ctx.keyFromEnv ? [] : [".hydradb-plugin.local.json"],
+        restart: ctx.keyFromEnv ? "Commit .mcp.json and CLAUDE.md so every cloud session gets them" : "Restart Claude Code to load the HydraDB plugin and approve the hydradb MCP server",
+        nextSteps: [],
+      };
+    }
+    case "codex": {
+      const toml = h(".codex", "config.toml");
+      const steps: Step[] = [{ kind: "block", file: p("AGENTS.md"), note: "HydraDB section", body: note }];
+      if (!ctx.keyFromEnv) {
+        steps.unshift(
+          {
+            kind: "command",
+            bin: "codex",
+            args: ["mcp", "add", "hydradb", "--", LAUNCHER.command, ...LAUNCHER.args],
+            note: "MCP server hydradb in ~/.codex/config.toml (no key in it)",
+            done: () => /^\s*\[mcp_servers\.hydradb\]\s*$/m.test(readText(toml) ?? ""),
+            fallback: [{ kind: "toml-table", file: toml, note: "added [mcp_servers.hydradb] (no key in it)", header: "[mcp_servers.hydradb]", body: `command = "npx"\nargs = ["-y", "hydradb@0", "mcp"]` }],
+          },
+          skill(h(".agents", "skills", "hydradb", "SKILL.md")),
+        );
+      }
+      return {
+        agent,
+        tooling: ctx.keyFromEnv ? "AGENTS.md note and SDK in the repository" : "Codex: MCP server, HydraDB skill and AGENTS.md note",
+        steps,
+        gitignore: [],
+        restart: ctx.keyFromEnv ? "Commit AGENTS.md; Codex cloud tasks have no HydraDB MCP tools yet" : "Start a new Codex session to load the HydraDB MCP server and skill",
+        nextSteps: [],
+      };
+    }
+    case "cursor": {
+      const steps: Step[] = [{ kind: "file", file: p(".cursor", "rules", "hydradb.mdc"), note: "HydraDB rule", content: cursorRule(ctx.database) }];
+      if (!ctx.keyFromEnv) {
+        steps.unshift({ kind: "json", file: p(".cursor", "mcp.json"), note: 'MCP server "hydradb" (launcher, no key; safe to commit)', edit: setServer("mcpServers", launcher()) });
+      }
+      return {
+        agent,
+        tooling: ctx.keyFromEnv ? "HydraDB rule and SDK in the repository" : "Cursor: MCP server and a HydraDB rule",
+        steps,
+        gitignore: [],
+        restart: ctx.keyFromEnv
+          ? "Add https://mcp.hydradb.com from the cloud agent's MCP menu for memory tools"
+          : "Open Cursor Settings → MCP and switch hydradb on (Cursor asks once for a new server)",
+        nextSteps: [],
+      };
+    }
+    case "vscode":
+      return {
+        agent,
+        tooling: "VS Code: MCP server and Copilot instructions",
+        steps: [
+          { kind: "json", file: p(".vscode", "mcp.json"), note: 'MCP server "hydradb" (launcher, no key; safe to commit)', edit: setServer("servers", { type: "stdio", ...launcher() }) },
+          { kind: "file", file: p(".github", "instructions", "hydradb.instructions.md"), note: "Copilot instructions", content: copilotInstructions(ctx.database) },
+        ],
+        gitignore: [],
+        restart: "In VS Code, open the Chat view in Agent mode and start the hydradb server when asked",
+        nextSteps: [],
+      };
+    case "copilot-cli":
+      return {
+        agent,
+        tooling: "Copilot CLI: MCP server and instructions",
+        steps: [
+          { kind: "json", file: h(".copilot", "mcp-config.json"), note: 'MCP server "hydradb" (no key in it)', edit: setServer("mcpServers", { type: "local", ...launcher(), tools: ["*"] }) },
+          { kind: "file", file: p(".github", "instructions", "hydradb.instructions.md"), note: "Copilot instructions", content: copilotInstructions(ctx.database) },
+        ],
+        gitignore: [],
+        restart: "Start a new copilot session to load the HydraDB MCP server",
+        nextSteps: [],
+      };
+    case "copilot-agent":
+      return {
+        agent,
+        tooling: "MCP config, setup steps and instructions in the repository",
+        steps: [{ kind: "file", file: p(".github", "instructions", "hydradb.instructions.md"), note: "Copilot instructions", content: copilotInstructions(ctx.database) }],
+        gitignore: [],
+        restart: "Commit .github/instructions/hydradb.instructions.md",
+        nextSteps: [
+          "In the repository, add Agents secrets COPILOT_MCP_HYDRADB_API_KEY and COPILOT_MCP_HYDRADB_DATABASE (Settings → Secrets and variables → Agents).",
+          'Then paste this under Settings → Copilot → MCP servers: {"mcpServers":{"hydradb":{"type":"http","url":"https://mcp.hydradb.com","headers":{"X-HydraDB-Api-Key":"$COPILOT_MCP_HYDRADB_API_KEY","X-HydraDB-Database":"$COPILOT_MCP_HYDRADB_DATABASE"},"tools":["*"]}}}',
+        ],
+      };
+    case "windsurf":
+      return {
+        agent,
+        tooling: "Windsurf: MCP server and a HydraDB rule",
+        steps: [
+          { kind: "json", file: h(".config", "devin", "mcp_config.json"), note: 'MCP server "hydradb" (no key in it)', edit: setServer("mcpServers", launcher()) },
+          {
+            kind: "only-if-exists",
+            file: h(".codeium", "windsurf", "mcp_config.json"),
+            step: { kind: "json", file: h(".codeium", "windsurf", "mcp_config.json"), note: 'MCP server "hydradb" (legacy Windsurf config)', edit: setServer("mcpServers", launcher()) },
+          },
+          { kind: "block", file: p(".devin", "rules", "hydradb.md"), note: "HydraDB rule", body: note },
+        ],
+        gitignore: [],
+        restart: "Reload Windsurf (Devin Desktop) so Cascade picks up the hydradb MCP server",
+        nextSteps: [],
+      };
+    case "gemini": {
+      const steps: Step[] = [
+        { kind: "json", file: p(".agents", "mcp_config.json"), note: 'Antigravity MCP server "hydradb" (no key in it)', edit: setServer("mcpServers", launcher()) },
+        skill(p(".agents", "skills", "hydradb", "SKILL.md")),
+        { kind: "block", file: p("GEMINI.md"), note: "HydraDB section", body: note },
+        {
+          kind: "if-binary",
+          bin: "gemini",
+          step: { kind: "json", file: p(".gemini", "settings.json"), note: 'Gemini CLI MCP server "hydradb" (no key in it)', edit: setServer("mcpServers", launcher()) },
+        },
+      ];
+      return {
+        agent,
+        tooling: "Antigravity / Gemini CLI: MCP server, skill and GEMINI.md note",
+        steps,
+        gitignore: [],
+        restart: "Start a new agy (or gemini) session to load the HydraDB MCP server",
+        nextSteps: [],
+      };
+    }
+    case "openclaw": {
+      const cfg = h(".openclaw", "openclaw.json");
+      return {
+        agent,
+        tooling: "OpenClaw plugin @hydradb/openclaw",
+        steps: [
+          {
+            kind: "command",
+            bin: "openclaw",
+            args: ["plugins", "install", "npm:@hydradb/openclaw", "--force"],
+            note: "OpenClaw plugin @hydradb/openclaw",
+            done: () => (readText(cfg) ?? "").includes("@hydradb/openclaw"),
+            missingNote: "openclaw not on PATH: run `openclaw plugins install npm:@hydradb/openclaw` on the gateway machine",
+            fallback: [],
+          },
+        ],
+        gitignore: [],
+        restart: "Run `openclaw gateway restart` to load the HydraDB plugin",
+        nextSteps: ["Configure the plugin with the same key and database (the plugin will read ~/.hydradb/config.json once it supports it)."],
+      };
+    }
+    case "generic":
+      return {
+        agent,
+        tooling: "AGENTS.md note and the HydraDB skill; MCP config printed",
+        steps: [
+          { kind: "block", file: p("AGENTS.md"), note: "HydraDB section", body: note },
+          skill(p(".agents", "skills", "hydradb", "SKILL.md")),
+        ],
+        gitignore: [],
+        restart: "Add the MCP server below to your agent's MCP settings, if it has them",
+        nextSteps: [`MCP server config (no key in it):\n${MCP_JSON_SNIPPET}`],
+      };
+  }
+}
+
+/** Append a TOML table when its header is absent. The rest of the file is left byte for byte. */
+export function appendTomlTable(file: string, header: string, body: string): Action {
+  const before = readText(file);
+  const escaped = header.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  if (before !== null && new RegExp(`^\\s*${escaped}\\s*$`, "m").test(before)) return "unchanged";
+  const eol = eolOf(before);
+  let text = before ?? "";
+  if (text && !text.endsWith("\n")) text += eol;
+  if (text) text += eol;
+  text += [header, ...body.split("\n")].join(eol) + eol;
+  return writeIfChanged(file, text);
+}
+
+export async function applyStep(step: Step, runner: Runner, cwd: string): Promise<Change[]> {
+  switch (step.kind) {
+    case "json":
+      try {
+        return [{ path: step.file, action: editJsonFile(step.file, step.edit), note: step.note }];
+      } catch (err) {
+        if (err instanceof JsonEditError) return [{ path: step.file, action: "skipped", note: err.message }];
+        throw err;
+      }
+    case "file":
+      return [{ path: step.file, action: writeIfChanged(step.file, step.content, step.mode), note: step.note }];
+    case "block":
+      return [{ path: step.file, action: upsertMarkedBlock(step.file, step.body), note: step.note }];
+    case "toml-table":
+      return [{ path: step.file, action: appendTomlTable(step.file, step.header, step.body), note: step.note }];
+    case "only-if-exists":
+      return exists(step.file) ? applyStep(step.step, runner, cwd) : [];
+    case "if-binary":
+      return (await runner.which(step.bin)) ? applyStep(step.step, runner, cwd) : [];
+    case "command": {
+      const line = [step.bin, ...step.args].join(" ");
+      if (step.done?.()) return [{ command: line, action: "unchanged", note: step.note }];
+      if (!(await runner.which(step.bin))) {
+        if (step.fallback.length) {
+          const out: Change[] = [];
+          for (const f of step.fallback) out.push(...(await applyStep(f, runner, cwd)));
+          return out;
+        }
+        return step.missingNote ? [{ command: line, action: "skipped", note: step.missingNote }] : [];
+      }
+      const res = await runner.run(step.bin, step.args, { cwd });
+      if (res.code !== 0) {
+        if (step.fallback.length) {
+          const out: Change[] = [{ command: line, action: "skipped", note: `exit ${res.code}; used the file fallback` }];
+          for (const f of step.fallback) out.push(...(await applyStep(f, runner, cwd)));
+          return out;
+        }
+        return [{ command: line, action: "skipped", note: `failed (exit ${res.code})` }];
+      }
+      return [{ command: line, action: "updated", note: step.note }];
+    }
+  }
+}
+
+export async function applyPlan(pl: Plan, ctx: InstallContext): Promise<Change[]> {
+  const out: Change[] = [];
+  for (const s of pl.steps) out.push(...(await applyStep(s, ctx.runner, ctx.dir)));
+  return out;
+}
+
+/** Which agents' HydraDB tooling is present (for `status`). */
+export function detectTooling(dir: string, home: string): string[] {
+  const found: string[] = [];
+  const has = (f: string, needle = "hydradb") => (readText(f) ?? "").includes(needle);
+  if (has(path.join(home, ".claude", "settings.json"), "hydradb@hydradb") || has(path.join(dir, ".mcp.json"))) found.push("claude-code");
+  if (/\[mcp_servers\.hydradb\]/.test(readText(path.join(home, ".codex", "config.toml")) ?? "")) found.push("codex");
+  if (has(path.join(dir, ".cursor", "mcp.json"))) found.push("cursor");
+  if (has(path.join(dir, ".vscode", "mcp.json"))) found.push("vscode");
+  if (has(path.join(home, ".copilot", "mcp-config.json"))) found.push("copilot-cli");
+  if (has(path.join(home, ".config", "devin", "mcp_config.json"))) found.push("windsurf");
+  if (has(path.join(dir, ".agents", "mcp_config.json"))) found.push("gemini");
+  if (has(path.join(home, ".openclaw", "openclaw.json"), "@hydradb/openclaw")) found.push("openclaw");
+  return found;
+}

@@ -1,0 +1,110 @@
+/**
+ * `hydradb doctor`: is the key valid, is the database ready, and does a
+ * memory survive a store → recall round trip. Errors come back in plain words.
+ */
+import { HydraApi, type FetchFn } from "./api";
+import { maskKey, type Env } from "./config";
+import { resolveCreds } from "./creds";
+
+export type Check = { name: string; ok: boolean; detail: string };
+export type DoctorResult = { ok: boolean; checks: Check[]; round_trip_ms?: number };
+
+export const CHECK_COLLECTION = "hydradb-setup-check";
+
+export async function runDoctor(o: {
+  dir: string;
+  env: Env;
+  fetchFn: FetchFn;
+  sleep?: (ms: number) => Promise<void>;
+  indexTimeoutMs?: number;
+  now?: () => number;
+}): Promise<DoctorResult> {
+  const sleep = o.sleep ?? ((ms) => new Promise((r) => setTimeout(r, ms)));
+  const now = o.now ?? Date.now;
+  const checks: Check[] = [];
+  const done = (ok: boolean, extra: Partial<DoctorResult> = {}): DoctorResult => ({ ok, checks, ...extra });
+
+  const c = resolveCreds(o.dir, o.env);
+  if (!c.apiKey) {
+    checks.push({ name: "key", ok: false, detail: "No API key found (env, .env.local, .env or ~/.hydradb/config.json). Run `npx -y hydradb@latest login`." });
+    return done(false);
+  }
+  if (!c.database) {
+    checks.push({ name: "database", ok: false, detail: "No database configured. Run `npx -y hydradb@latest init --database <name>`." });
+    return done(false);
+  }
+  const api = new HydraApi(c.baseUrl, c.apiKey, o.fetchFn);
+
+  const list = await api.listDatabases();
+  if (!list.ok) {
+    checks.push({ name: "key", ok: false, detail: list.error.explain });
+    return done(false);
+  }
+  checks.push({ name: "key", ok: true, detail: `valid (${maskKey(c.apiKey)}, from ${c.from.apiKey})` });
+
+  const st = await api.databaseStatus(c.database);
+  if (!st.ok) {
+    checks.push({ name: "database", ok: false, detail: `${c.database}: ${st.error.explain}` });
+    return done(false);
+  }
+  if (!st.data?.infra?.ready_for_ingestion) {
+    checks.push({ name: "database", ok: false, detail: `${c.database} is still being created. Try again in a minute.` });
+    return done(false);
+  }
+  checks.push({ name: "database", ok: true, detail: `${c.database} is ready` });
+
+  // Store → recall, in a collection of its own so the user's data is untouched.
+  const t0 = now();
+  const id = "hydradb_setup_check";
+  const text = "HydraDB setup check: this memory was stored by `hydradb doctor`.";
+  const ing = await api.ingestMemory(c.database, CHECK_COLLECTION, { id, text });
+  if (!ing.ok) {
+    checks.push({ name: "store", ok: false, detail: ing.error.explain });
+    return done(false);
+  }
+  const sourceId = ing.data?.results?.[0]?.id ?? ing.data?.results?.[0]?.source_id ?? id;
+  const deadline = now() + (o.indexTimeoutMs ?? 90_000);
+  let indexed = false;
+  while (now() < deadline) {
+    const s = await api.contextStatus(c.database, CHECK_COLLECTION, sourceId);
+    if (!s.ok) {
+      checks.push({ name: "store", ok: false, detail: s.error.explain });
+      return done(false);
+    }
+    const status = s.data?.statuses?.[0];
+    if (status?.indexing_status === "completed") {
+      indexed = true;
+      break;
+    }
+    if (status?.indexing_status === "errored") {
+      checks.push({ name: "store", ok: false, detail: `Indexing failed: ${status.error_message || status.error_code || "unknown error"}` });
+      return done(false);
+    }
+    await sleep(2000);
+  }
+  if (!indexed) {
+    checks.push({ name: "store", ok: false, detail: "The memory was accepted but is still indexing. Run doctor again in a minute." });
+    return done(false);
+  }
+  checks.push({ name: "store", ok: true, detail: `memory stored in collection ${CHECK_COLLECTION}` });
+
+  const q = await api.query(c.database, CHECK_COLLECTION, "What did hydradb doctor store?");
+  if (!q.ok) {
+    checks.push({ name: "recall", ok: false, detail: q.error.explain });
+    return done(false);
+  }
+  const hits = Array.isArray(q.data?.chunks) ? q.data!.chunks!.length : 0;
+  const ms = now() - t0;
+  if (!hits) {
+    checks.push({ name: "recall", ok: false, detail: "The memory was stored but the query found nothing yet. Run doctor again in a minute." });
+    return done(false, { round_trip_ms: ms });
+  }
+  checks.push({ name: "recall", ok: true, detail: `recalled (${hits} result${hits === 1 ? "" : "s"}), round trip ${ms} ms` });
+  return done(true, { round_trip_ms: ms });
+}
+
+export function formatDoctor(r: DoctorResult): string {
+  const lines = r.checks.map((c) => `${c.ok ? "✓" : "✗"} ${c.name}: ${c.detail}`);
+  lines.push("", r.ok ? "HydraDB works from this folder." : "Something needs fixing (see above).");
+  return lines.join("\n");
+}

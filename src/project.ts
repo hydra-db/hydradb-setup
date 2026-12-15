@@ -1,0 +1,197 @@
+/**
+ * The project folder: what kind it is, its link file (.hydradb), its env file
+ * (.env.local, or .env for Python), its .gitignore, and the SDK install.
+ */
+import path from "node:path";
+import { DEFAULT_BASE_URL } from "./config";
+import { eolOf, readText, writeIfChanged, exists, type Action, type Change } from "./fsutil";
+import type { Runner } from "./runner";
+
+export type Language = "node" | "python" | "unknown";
+export type PackageManager = "pnpm" | "yarn" | "bun" | "npm" | "uv" | "poetry" | "pip";
+
+export type ProjectInfo = {
+  language: Language;
+  packageManager: PackageManager | null;
+  /** True when the SDK is already a dependency. */
+  hasSdk: boolean;
+  envFile: ".env.local" | ".env";
+};
+
+export const NODE_SDK = "@hydradb/sdk";
+export const PYTHON_SDK = "hydradb-sdk";
+
+export function detectProject(dir: string): ProjectInfo {
+  const pkg = readText(path.join(dir, "package.json"));
+  if (pkg !== null) {
+    let hasSdk = false;
+    try {
+      const obj = JSON.parse(pkg) as Record<string, Record<string, string> | undefined>;
+      hasSdk = Boolean(obj.dependencies?.[NODE_SDK] || obj.devDependencies?.[NODE_SDK]);
+    } catch {
+      // A broken package.json is the user's to fix; treat the SDK as absent.
+    }
+    const pm: PackageManager = exists(path.join(dir, "pnpm-lock.yaml"))
+      ? "pnpm"
+      : exists(path.join(dir, "yarn.lock"))
+        ? "yarn"
+        : exists(path.join(dir, "bun.lockb")) || exists(path.join(dir, "bun.lock"))
+          ? "bun"
+          : "npm";
+    return { language: "node", packageManager: pm, hasSdk, envFile: ".env.local" };
+  }
+  const pyproject = readText(path.join(dir, "pyproject.toml"));
+  const requirements = readText(path.join(dir, "requirements.txt"));
+  if (pyproject !== null || requirements !== null) {
+    const text = `${pyproject ?? ""}\n${requirements ?? ""}`;
+    const hasSdk = /(^|["'\s])hydradb-sdk\b/m.test(text);
+    const pm: PackageManager = exists(path.join(dir, "uv.lock"))
+      ? "uv"
+      : exists(path.join(dir, "poetry.lock")) || /\[tool\.poetry\]/.test(pyproject ?? "")
+        ? "poetry"
+        : "pip";
+    return { language: "python", packageManager: pm, hasSdk, envFile: ".env" };
+  }
+  return { language: "unknown", packageManager: null, hasSdk: false, envFile: ".env.local" };
+}
+
+/** The install command for the SDK, or null when nothing should be installed. */
+export function sdkInstallCommand(info: ProjectInfo): [string, string[]] | null {
+  if (info.hasSdk || !info.packageManager) return null;
+  switch (info.packageManager) {
+    case "pnpm":
+      return ["pnpm", ["add", NODE_SDK]];
+    case "yarn":
+      return ["yarn", ["add", NODE_SDK]];
+    case "bun":
+      return ["bun", ["add", NODE_SDK]];
+    case "npm":
+      return ["npm", ["install", NODE_SDK]];
+    case "uv":
+      return ["uv", ["add", `${PYTHON_SDK}>=2,<3`]];
+    case "poetry":
+      return ["poetry", ["add", `${PYTHON_SDK}@>=2,<3`]];
+    case "pip":
+      return ["python3", ["-m", "pip", "install", `${PYTHON_SDK}>=2,<3`]];
+  }
+}
+
+export async function installSdk(dir: string, info: ProjectInfo, runner: Runner): Promise<Change> {
+  const cmd = sdkInstallCommand(info);
+  const name = info.language === "python" ? PYTHON_SDK : NODE_SDK;
+  if (!cmd) {
+    return info.hasSdk
+      ? { path: info.language === "python" ? "pyproject.toml" : "package.json", action: "unchanged", note: `${name} already a dependency` }
+      : { action: "skipped", note: "no package.json or pyproject.toml: SDK not installed" };
+  }
+  const line = [cmd[0], ...cmd[1]].join(" ");
+  if (!(await runner.which(cmd[0]))) {
+    return { command: line, action: "skipped", note: `${cmd[0]} not found; run it yourself` };
+  }
+  const res = await runner.run(cmd[0], cmd[1], { cwd: dir });
+  if (res.code !== 0) return { command: line, action: "skipped", note: `failed (exit ${res.code}); run it yourself` };
+  return { command: line, action: "updated", note: `added ${name}` };
+}
+
+// ---------------------------------------------------------------- env file
+
+export type EnvLine = { key: string; value: string };
+
+/** Parse KEY=VALUE lines; quotes stripped; comments and blanks ignored. */
+export function parseDotenv(text: string): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const raw of text.split(/\r?\n/)) {
+    const line = raw.trim();
+    if (!line || line.startsWith("#")) continue;
+    const m = /^(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*)$/.exec(line);
+    if (!m) continue;
+    let v = m[2]!.trim();
+    if ((v.startsWith('"') && v.endsWith('"')) || (v.startsWith("'") && v.endsWith("'"))) v = v.slice(1, -1);
+    out[m[1]!] = v;
+  }
+  return out;
+}
+
+export type EnvWriteResult = {
+  action: Action;
+  added: string[];
+  kept: string[];
+  replaced: string[];
+};
+
+/**
+ * Add the variables that are missing. An existing different value is kept
+ * (reported) unless `force`. Other lines, comments and line endings stay.
+ * Values are never logged by the caller: the result carries names only.
+ */
+export function upsertEnvFile(file: string, vars: EnvLine[], force = false): EnvWriteResult {
+  const before = readText(file);
+  const eol = eolOf(before);
+  const lines = before === null || before === "" ? [] : before.split(/\r?\n/);
+  if (lines.length && lines[lines.length - 1] === "") lines.pop();
+  const added: string[] = [];
+  const kept: string[] = [];
+  const replaced: string[] = [];
+  for (const { key, value } of vars) {
+    const idx = lines.findIndex((l) => new RegExp(`^\\s*(?:export\\s+)?${key}\\s*=`).test(l));
+    if (idx === -1) {
+      lines.push(`${key}=${value}`);
+      added.push(key);
+      continue;
+    }
+    const current = parseDotenv(lines[idx]!)[key];
+    if (current === value) continue;
+    if (force) {
+      lines[idx] = `${key}=${value}`;
+      replaced.push(key);
+    } else {
+      kept.push(key);
+    }
+  }
+  const next = lines.join(eol) + eol;
+  const action = added.length || replaced.length ? writeIfChanged(file, next, 0o600) : before === null ? "unchanged" : "unchanged";
+  return { action, added, kept, replaced };
+}
+
+// ---------------------------------------------------------------- .gitignore
+
+export function ensureGitignore(dir: string, entries: string[]): { action: Action; added: string[] } {
+  const file = path.join(dir, ".gitignore");
+  const before = readText(file);
+  const eol = eolOf(before);
+  const present = new Set((before ?? "").split(/\r?\n/).map((l) => l.trim()));
+  const missing = entries.filter((e) => !present.has(e) && !present.has(`/${e}`));
+  if (!missing.length) return { action: "unchanged", added: [] };
+  let text = before ?? "";
+  if (text && !text.endsWith("\n")) text += eol;
+  if (text) text += eol;
+  text += ["# HydraDB (keys stay out of git)", ...missing].join(eol) + eol;
+  return { action: writeIfChanged(file, text), added: missing };
+}
+
+// ---------------------------------------------------------------- .hydradb
+
+export type Link = { workspace_id?: string; database: string; collection?: string; base_url?: string };
+
+export const LINK_FILE = ".hydradb";
+
+/** The link file: which workspace and database this folder uses. No secret. */
+export function writeLink(dir: string, link: Link): Action {
+  const obj: Record<string, string> = {};
+  if (link.workspace_id) obj.workspace_id = link.workspace_id;
+  obj.database = link.database;
+  if (link.collection) obj.collection = link.collection;
+  if (link.base_url && link.base_url !== DEFAULT_BASE_URL) obj.base_url = link.base_url;
+  return writeIfChanged(path.join(dir, LINK_FILE), JSON.stringify(obj, null, 2) + "\n");
+}
+
+export function readLink(dir: string): Link | null {
+  const text = readText(path.join(dir, LINK_FILE));
+  if (!text) return null;
+  try {
+    const obj = JSON.parse(text) as Link;
+    return obj && typeof obj.database === "string" ? obj : null;
+  } catch {
+    return null;
+  }
+}

@@ -1,0 +1,54 @@
+/** Text the installers write: the bundled skill, rules and notes. */
+
+export const LAUNCHER = { command: "npx", args: ["-y", "hydradb@0", "mcp"] } as const;
+
+export const SKILL_MD = `---
+name: hydradb
+description: Long-term memory and retrieval with HydraDB. Use when the user asks to remember something, recall past decisions or preferences, search their docs, or add memory to the app they are building.
+---
+
+# HydraDB
+
+HydraDB stores memories (preferences, decisions, facts) and knowledge (documents) in a database, and answers questions over them.
+
+## In this project
+- The database is named in \`.hydradb\` and in \`HYDRADB_DATABASE\`.
+- The API key is \`HYDRADB_API_KEY\` in \`.env.local\` (or \`.env\` for Python). Never print it, log it or commit it.
+- If the \`hydradb\` MCP server is available, use its tools: \`hydradb_ingest\` to remember, \`hydradb_query\` to recall.
+
+## In app code
+- TypeScript: \`@hydradb/sdk\`. Python: \`hydradb-sdk\`. Read the key from the environment, call HydraDB from server code only.
+- Store a memory: \`POST /context/ingest\` with \`type=memory\`, \`database\`, \`collection\` (one per end user) and \`memories\`.
+- Recall: \`POST /query\` with \`database\`, \`collection\`, \`query\`, \`type: "memory"\` or \`"all"\`.
+- Indexing is asynchronous: poll \`GET /context/status\` before relying on a new memory.
+
+Full reference for agents: https://docs.hydradb.com/AGENTS.md
+
+## When something fails
+Run \`npx -y hydradb@latest doctor\`. It checks the key, the database and a store-then-recall round trip, and explains 401/402/404 errors in plain words.
+`;
+
+export function projectNote(database: string): string {
+  return `## HydraDB
+This project uses HydraDB (database \`${database}\`) for memory and retrieval.
+- Key: \`HYDRADB_API_KEY\` from the environment or \`.env.local\`. Never print, log or commit it.
+- Docs for agents: https://docs.hydradb.com/AGENTS.md
+- Check the setup: \`npx -y hydradb@latest doctor\``;
+}
+
+export function cursorRule(database: string): string {
+  return `---
+description: How to use HydraDB (memory and retrieval) in this project
+alwaysApply: false
+---
+${projectNote(database)}
+`;
+}
+
+export function copilotInstructions(database: string): string {
+  return `---
+applyTo: "**"
+---
+${projectNote(database)}
+`;
+}
