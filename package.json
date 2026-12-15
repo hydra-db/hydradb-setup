@@ -4,7 +4,7 @@
   "description": "Set up HydraDB in a project and in your coding agent: browser sign-in, .env.local, SDK, MCP, skills.",
   "license": "Apache-2.0",
   "type": "commonjs",
-  "bin": { "hydradb": "bin/hydradb.js" },
+  "bin": { "hydradb-setup": "bin/hydradb-setup.js" },
   "main": "dist/cli.js",
   "files": ["bin", "dist", "README.md"],
   "engines": { "node": ">=18" },
