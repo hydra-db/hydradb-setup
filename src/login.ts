@@ -19,6 +19,7 @@ import { HydraApi, type FetchFn } from "./api";
 import { unreachable } from "./proxy";
 import { LoginPending, clearPending, readPending, savePending, startDevice, waitForDevice, type DeviceAnswer, type DeviceRequest, type DeviceTarget } from "./device";
 import type { Runner } from "./runner";
+import { NoBrowser, WINDOW_MS, clearWindow, watchWindow, writeWindow, type WindowState } from "./window";
 
 export const CLIENT_ID = "hydradb-cli";
 export const CALLBACK_PATH = "/callback";
@@ -191,10 +192,9 @@ export async function exchangeCode(fetchFn: FetchFn, p: { dashboard: string; cod
 
 /** Open a URL in the default browser. Argument array only: the URL is never parsed by a shell. */
 export async function openBrowser(url: string, runner: Runner, platform = process.platform): Promise<boolean> {
-  if (platform === "darwin") return (await runner.run("open", [url])).code === 0;
-  if (platform === "win32") return (await runner.run("rundll32", ["url.dll,FileProtocolHandler", url])).code === 0;
-  if (!(await runner.which("xdg-open"))) return false;
-  return (await runner.run("xdg-open", [url])).code === 0;
+  if (platform === "darwin") return runner.launch("open", [url]);
+  if (platform === "win32") return runner.launch("rundll32", ["url.dll,FileProtocolHandler", url]);
+  return (await runner.which("xdg-open")) ? runner.launch("xdg-open", [url]) : false;
 }
 
 /** How long to wait for an approval by default. */
@@ -231,9 +231,26 @@ export type LoginOptions = {
   interactive?: boolean;
   /** Tests: don't really wait between polls. */
   sleep?: (ms: number) => Promise<void>;
+  /** Set for an agent: starts the process that opens the window and waits for its answer (window.ts). */
+  startWaiter?: () => void;
+  /** Set in that process: the browser window only, never a link and a code. */
+  windowOnly?: boolean;
   /** Hook for tests: called with the authorize URL once the server listens. */
   onUrl?: (url: string) => void;
 };
+
+/** The waiter's whole job: open the window, wait, and leave the outcome where `login` looks. */
+export async function runWaiter(o: LoginOptions): Promise<void> {
+  const target: DeviceTarget = { dashboard: dashboardUrl(o.env, o.dashboardFlag), resource: baseUrl(o.env, o.baseFlag), workspaceId: o.workspaceId, database: o.database };
+  const put = (status: WindowState["status"], error?: string) =>
+    writeWindow(o.env, { target, pid: process.pid, expires_at: Date.now() + WINDOW_MS, status, error });
+  try {
+    await login({ ...o, startWaiter: undefined, windowOnly: true, timeoutMs: WINDOW_MS, onUrl: (url) => (put("open"), o.onUrl?.(url)) });
+    put("done");
+  } catch (err) {
+    put(err instanceof NoBrowser ? "no_browser" : "failed", (err as Error).message);
+  }
+}
 
 export async function login(o: LoginOptions): Promise<LoginConfig> {
   const dashboard = dashboardUrl(o.env, o.dashboardFlag);
@@ -248,6 +265,7 @@ export async function login(o: LoginOptions): Promise<LoginConfig> {
       refusedKey = saved.api_key;
       o.log("Your saved sign-in was revoked; signing in again.");
     } else {
+      clearWindow(o.env);
       o.log(`Already signed in${saved.email ? ` as ${saved.email}` : ""}${saved.workspace_name ? ` (${saved.workspace_name})` : ""}. Pass --force to sign in again.`);
       return saved;
     }
@@ -286,55 +304,49 @@ export async function login(o: LoginOptions): Promise<LoginConfig> {
     o.log(`  Code: ${d.user_code}`);
   };
 
+  /** Approve in a browser on this computer, which hands the answer straight back. Null when none opened. */
+  const inBrowser = async (open: boolean): Promise<LoginConfig | null> => {
+    const { verifier, challenge } = pkcePair();
+    const state = crypto.randomBytes(16).toString("base64url");
+    const lb = await startLoopback({ state, timeoutMs: o.timeoutMs ?? (o.windowOnly ? WINDOW_MS : WAIT_MS), startPort: o.startPort });
+    try {
+      const url = buildAuthorizeUrl({ ...target, redirectUri: lb.redirectUri, challenge, state, deviceName });
+      if (open && !(await openBrowser(url, o.runner).catch(() => false))) return null;
+      o.log(open ? "Opened your browser to approve the HydraDB setup tool. If it didn't open, use this link:" : "Open this link in a browser on this computer to sign in to HydraDB:");
+      o.log(`  ${url}`);
+      o.log("Waiting for approval…");
+      o.onUrl?.(url);
+      const cb = await lb.result;
+      if ("error" in cb) throw new Error(`Sign-in was not approved: ${cb.description || cb.error}`);
+      return save(await exchangeCode(o.fetchFn, { dashboard, code: cb.code, verifier, redirectUri: lb.redirectUri, resource }));
+    } finally {
+      lb.close();
+    }
+  };
+
+  // One way or the other, never both: the user approves once. A browser on this
+  // computer is enough by itself; a link and a code are for when there is none.
+  if (!o.noBrowser && hasLocalBrowser(o.env)) {
+    const watched = o.startWaiter ? await watchWindow(o.env, target, { start: o.startWaiter, log: o.log, timeoutMs: o.timeoutMs ?? AGENT_WAIT_MS }) : "no_waiter";
+    if (watched === "done") {
+      const now = readLogin(o.env);
+      if (now) return now;
+    }
+    if (watched === "no_waiter") {
+      const cfg = await inBrowser(true);
+      if (cfg) return cfg;
+    }
+    if (o.windowOnly) throw new NoBrowser("No browser could be opened.");
+  }
+
   const pending = readPending(o.env, target);
-  // Null on a dashboard without code sign-in: then only the browser flow is left.
-  const local = !o.noBrowser && hasLocalBrowser(o.env);
   const device =
     pending ??
     (await startDevice(o.fetchFn, target, deviceName).catch(() => {
-      // A browser here may still get through (its own proxy settings).
-      if (local) return null;
       throw new Error(unreachable([dashboard, resource], o.env));
     }));
-
-  // The browser on this computer, which hands the approval straight back.
-  if (local || !device) {
-    const { verifier, challenge } = pkcePair();
-    const state = crypto.randomBytes(16).toString("base64url");
-    const lb = await startLoopback({ state, timeoutMs: o.timeoutMs ?? WAIT_MS, startPort: o.startPort });
-    const url = buildAuthorizeUrl({ ...target, redirectUri: lb.redirectUri, challenge, state, deviceName });
-    const opened = local && (await openBrowser(url, o.runner).catch(() => false));
-    if (opened || !device) {
-      if (opened) o.log("Opened your browser to approve the HydraDB setup tool.");
-      if (device) {
-        o.log("If no window appeared, open this link on any device and check that the page shows the same code:");
-        showLink(device);
-      } else {
-        o.log(opened ? "If it didn't open, use this link:" : "Open this link in a browser on this computer to sign in to HydraDB:");
-        o.log(`  ${url}`);
-      }
-      o.log("Waiting for approval…");
-      o.onUrl?.(url);
-      const stop = new AbortController();
-      const viaBrowser = lb.result.then((cb) => {
-        if ("error" in cb) throw new Error(`Sign-in was not approved: ${cb.description || cb.error}`);
-        return exchangeCode(o.fetchFn, { dashboard, code: cb.code, verifier, redirectUri: lb.redirectUri, resource });
-      });
-      const ways: Promise<TokenResponse>[] = [viaBrowser];
-      // Whichever is approved first. Without an answer by link, the browser's own timeout decides.
-      if (device) {
-        const answer = waitForDevice(o.fetchFn, device, { timeoutMs: o.timeoutMs ?? WAIT_MS, signal: stop.signal, sleep: o.sleep });
-        ways.push(answer.then((a) => ("token" in a ? a.token : new Promise<never>(() => undefined))));
-      }
-      try {
-        return save(await Promise.race(ways));
-      } finally {
-        stop.abort();
-        lb.close();
-      }
-    }
-    lb.close();
-  }
+  // A dashboard without code sign-in: only a link for this computer is left.
+  if (!device) return (await inBrowser(false))!;
 
   // The browser is somewhere else (a cloud agent, SSH): link and code.
   savePending(o.env, device);

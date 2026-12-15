@@ -45,7 +45,7 @@ export class LoginPending extends Error {
 
 const pendingFile = (env: Env) => path.join(configDir(env), "pending-login.json");
 
-const sameTarget = (a: DeviceTarget, b: DeviceTarget) =>
+export const sameTarget = (a: DeviceTarget, b: DeviceTarget) =>
   a.dashboard === b.dashboard && a.resource === b.resource && a.workspaceId === b.workspaceId && a.database === b.database;
 
 export function readPending(env: Env, target: DeviceTarget, now = Date.now()): DeviceRequest | null {

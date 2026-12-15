@@ -9,7 +9,8 @@ import path from "node:path";
 import { deleteLogin, signInBase, homeDir, keyIdOf, maskKey, readLogin, configFile, signIns, writeLogin, type Env, type ProjectKeyRecord, type SignIn } from "./config";
 import { display } from "./fsutil";
 import { LoginPending } from "./device";
-import { login } from "./login";
+import { login, runWaiter, type LoginOptions } from "./login";
+import { WAITER_ENV, WindowPending, spawnWaiter } from "./window";
 import { formatInit, InitError, runInit } from "./init";
 import { formatDoctor, runDoctor } from "./doctor";
 import { runMcp } from "./mcp";
@@ -20,7 +21,7 @@ import { runUnlink } from "./unlink";
 import { RealRunner, type Runner } from "./runner";
 import { HydraApi, type FetchFn } from "./api";
 
-export const VERSION = "0.1.2";
+export const VERSION = "0.1.3";
 
 type Flags = Record<string, string | boolean>;
 
@@ -125,8 +126,7 @@ export async function run(argv: string[], io: Io): Promise<number> {
   const dir = path.resolve(io.cwd, str(flags.dir) ?? ".");
   const home = homeDir(io.env);
   const timeoutS = Number(str(flags.timeout));
-  const doLogin = (force = false) =>
-    login({
+  const loginOptions = (force: boolean): LoginOptions => ({
       force,
       env: io.env,
       fetchFn: io.fetchFn,
@@ -140,10 +140,18 @@ export async function run(argv: string[], io: Io): Promise<number> {
       interactive: io.isTTY && !json,
       timeoutMs: Number.isFinite(timeoutS) && timeoutS > 0 ? timeoutS * 1000 : undefined,
     });
+  const doLogin = (force = false) => {
+    const o = loginOptions(force);
+    return login({ ...o, startWaiter: o.interactive ? undefined : () => spawnWaiter(io.env) });
+  };
 
   try {
     switch (cmd) {
       case "login": {
+        if (io.env[WAITER_ENV]) {
+          await runWaiter(loginOptions(flags.force === true));
+          return 0;
+        }
         const cfg = await doLogin(flags.force === true);
         emit(`Signed in${cfg.email ? ` as ${cfg.email}` : ""}${cfg.workspace_name ? ` (${cfg.workspace_name})` : ""}. Saved to ${display(configFile(io.env), home, dir)} (key not displayed).`, {
           ok: true,
@@ -295,6 +303,12 @@ export async function run(argv: string[], io: Io): Promise<number> {
       const { link, user_code, expires_at } = err.request;
       const next = "Show the user the link and the code. Then run the same login command again: it waits for their approval and finishes the sign-in.";
       if (json) io.out(JSON.stringify({ ok: false, pending: true, link, code: user_code, expires_at: new Date(expires_at).toISOString(), next }, null, 2) + "\n");
+      else io.err(`Not approved yet. ${next}\n`);
+      return EXIT_PENDING;
+    }
+    if (err instanceof WindowPending) {
+      const next = "Ask the user to approve in the browser window that is open. Then run the same login command again: it finishes the sign-in without opening another window. Only if no window appeared, run it with --no-browser for a link and a code.";
+      if (json) io.out(JSON.stringify({ ok: false, pending: true, next }, null, 2) + "\n");
       else io.err(`Not approved yet. ${next}\n`);
       return EXIT_PENDING;
     }
