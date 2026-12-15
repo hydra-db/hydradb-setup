@@ -16,7 +16,7 @@
 
 Global: `--json` (machine output on stdout; progress on stderr), `-y/--yes`, `--help`, `--version`, `--dashboard-url`, `--base-url` (or `HYDRADB_DASHBOARD_URL`, `HYDRADB_BASE_URL`). `HYDRADB_CONFIG_DIR` moves `~/.hydradb`.
 
-`init` flags: `--agent <id>`, `--workspace`, `--database`, `--collection`, `--goal agent|knowledge|coding|explore` (`coding` skips the SDK), `--key-from-env` (cloud agents: use `HYDRADB_API_KEY` from the environment, write no key anywhere), `--no-sdk`, `--dir`, `--force`.
+`init` flags: `--agent <id>`, `--workspace`, `--database`, `--collection`, `--goal agent|knowledge|coding|explore` (`coding` skips the SDK), `--key-from-env` (cloud agents, or any shell where `HYDRADB_API_KEY` is already set: use that key, write no key anywhere), `--no-sdk`, `--dir`, `--force`.
 
 Without a login, an interactive `init` runs `login` first. With `-y` or `--json` and no terminal it stops and says to run `npx -y @hydradb/cli@latest login`, because an agent must show the user the sign-in link itself.
 

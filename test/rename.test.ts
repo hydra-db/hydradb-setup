@@ -34,3 +34,10 @@ test("no stale unscoped package references remain", () => {
     assert.doesNotMatch(text, stale, path.relative(ROOT, f));
   }
 });
+
+test("the onboarding prompt passes --key-from-env whenever it skipped login because a key is already set", () => {
+  const prompt = fs.readFileSync(path.join(ROOT, "docs", "prompt.md"), "utf8");
+  const step3 = prompt.split("\n").find((l) => l.startsWith("3."))!;
+  assert.doesNotMatch(step3, /in a cloud agent\)/, "not only for cloud agents");
+  assert.match(step3, /--key-from-env.*whenever you skipped `login` in step 2/);
+});
