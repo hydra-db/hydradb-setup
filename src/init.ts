@@ -5,11 +5,13 @@
  */
 import path from "node:path";
 import fs from "node:fs";
-import { baseUrl as resolveBase, readLogin, type Env, type LoginConfig } from "./config";
+import os from "node:os";
+import { baseUrl as resolveBase, keyIdOf, readLogin, recordProjectKey, sanitizeDeviceName, type Env, type LoginConfig } from "./config";
 import { display, type Change } from "./fsutil";
 import { HydraApi, type FetchFn } from "./api";
 import { applyPlan, isAgentId, plan, type AgentId } from "./agents";
-import { detectProject, ensureGitignore, installSdk, upsertEnvFile, writeLink, type EnvLine } from "./project";
+import { detectProject, ensureGitignore, installSdk, parseDotenv, upsertEnvFile, writeLink, type EnvLine } from "./project";
+import { readText } from "./fsutil";
 import type { Runner } from "./runner";
 
 export const GOALS = ["agent", "knowledge", "coding", "explore"] as const;
@@ -29,6 +31,8 @@ export type InitOptions = {
   goal?: string;
   force?: boolean;
   baseFlag?: string;
+  /** This computer's name for the key label (default: the short host name). */
+  device?: string;
   /** Called when there is no key at all; returns a login or throws. */
   loginIfNeeded?: () => Promise<LoginConfig>;
 };
@@ -44,6 +48,10 @@ export type InitResult = {
   restart?: string;
   tooling?: string;
   env_file: string;
+  /** Where this folder's key came from: a new per-folder key, the one already in the env file, the login key (server without per-folder keys), or the cloud environment. */
+  key: "project" | "existing" | "login" | "env";
+  /** The per-folder key's label, when one was made. Never the key. */
+  key_label?: string;
 };
 
 export class InitError extends Error {}
@@ -75,7 +83,7 @@ export async function runInit(o: InitOptions): Promise<InitResult> {
   } else {
     login = readLogin(o.env);
     if (!login && o.loginIfNeeded) login = await o.loginIfNeeded();
-    if (!login) throw new InitError("Not signed in. Run `npx -y hydradb@latest login` first (it opens your browser), then run init again.");
+    if (!login) throw new InitError("Not signed in. Run `npx -y @hydradb/cli@latest login` first (it opens your browser), then run init again.");
     apiKey = login.api_key;
   }
 
@@ -88,19 +96,74 @@ export async function runInit(o: InitOptions): Promise<InitResult> {
   }
   const base = resolveBase(o.env, o.baseFlag ?? login?.base_url);
   const shown = (p: string) => display(p, o.home, o.dir);
+  const info = detectProject(o.dir);
+
+  // The folder's own key. One login per computer, one key per folder: the
+  // login key only asks the API for a folder key and is never written into a
+  // project unless the server can't make folder keys yet.
+  let keySource: InitResult["key"] = o.keyFromEnv ? "env" : "login";
+  let keyLabel: string | undefined;
+  let forceKey = false;
+  if (!o.keyFromEnv && login) {
+    const existing = parseDotenv(readText(path.join(o.dir, info.envFile)) ?? "").HYDRADB_API_KEY?.trim();
+    if (existing && existing !== login.api_key && !o.force) {
+      apiKey = existing;
+      keySource = "existing";
+    } else {
+      const folder = path.basename(path.resolve(o.dir));
+      const device = sanitizeDeviceName(o.device ?? os.hostname().split(".")[0] ?? "");
+      const made = await new HydraApi(base, login.api_key, o.fetchFn).createProjectKey(folder, device);
+      if (made.ok && made.data?.full_api_key && made.data.api_key_id) {
+        apiKey = made.data.full_api_key;
+        keySource = "project";
+        keyLabel = made.data.label || `${folder} on ${device}`;
+        forceKey = true;
+        recordProjectKey(o.env, {
+          api_key_id: made.data.api_key_id,
+          label: keyLabel,
+          folder: path.resolve(o.dir),
+          created_at: made.data.created_at || new Date().toISOString(),
+        });
+      } else if (!made.ok && made.error.status === 404) {
+        warnings.push("This HydraDB server can't make a key per folder yet, so this folder uses your login key.");
+        if (existing) keySource = "existing";
+      } else if (!made.ok && (made.error.status === 0 || made.error.status >= 500)) {
+        warnings.push(`Couldn't create a key for this folder (${made.error.explain}) so it uses your login key for now. Run init again later to give it its own.`);
+        if (existing) keySource = "existing";
+      } else if (!made.ok && made.error.status === 403) {
+        throw new InitError(
+          made.error.code === "NOT_CLI_LOGIN"
+            ? "Your saved login can't create folder keys. Run `npx -y @hydradb/cli@latest login` again, then init."
+            : "You can't create keys in this workspace (only writers and owners can). Ask a workspace owner, or sign in to another workspace.",
+        );
+      } else if (!made.ok && made.error.status === 429) {
+        throw new InitError("This login has made too many folder keys. Revoke the ones you no longer use (dashboard → API keys, or `npx -y @hydradb/cli@latest logout --revoke`), then run init again.");
+      } else {
+        throw new InitError(`Couldn't create a key for this folder: ${made.ok ? "the server sent no key" : made.error.explain}`);
+      }
+    }
+  }
 
   // 1. Link file.
   changes.push({ path: ".hydradb", action: writeLink(o.dir, { workspace_id: workspaceId, database, collection: o.collection, base_url: base }), note: `database link → ${database}` });
 
   // 2. Env file (never when the key already lives in the cloud environment).
-  const info = detectProject(o.dir);
   if (!o.keyFromEnv) {
+    const envPath = path.join(o.dir, info.envFile);
+    // A new folder key replaces the login key a server without folder keys left here.
+    const k = forceKey ? upsertEnvFile(envPath, [{ key: "HYDRADB_API_KEY", value: apiKey! }], true) : null;
     const vars: EnvLine[] = [
       { key: "HYDRADB_API_KEY", value: apiKey! },
       { key: "HYDRADB_DATABASE", value: database },
     ];
     if (o.collection) vars.push({ key: "HYDRADB_COLLECTION", value: o.collection });
-    const r = upsertEnvFile(path.join(o.dir, info.envFile), vars, o.force);
+    const r = upsertEnvFile(envPath, vars, o.force);
+    if (k) {
+      r.added.unshift(...k.added);
+      r.replaced.unshift(...k.replaced);
+      if (k.action === "created") r.action = "created";
+      else if (k.action === "updated" && r.action === "unchanged") r.action = "updated";
+    }
     const bits = [r.added.length ? `added ${r.added.join(", ")}` : "", r.replaced.length ? `replaced ${r.replaced.join(", ")}` : "", r.kept.length ? `kept existing ${r.kept.join(", ")} (use --force to replace)` : ""].filter(Boolean);
     changes.push({ path: info.envFile, action: r.action, note: (bits.join("; ") || "already set") + " (values not displayed)" });
     if (r.kept.includes("HYDRADB_API_KEY")) warnings.push(`${info.envFile} already had a different HYDRADB_API_KEY; it was kept. Pass --force to replace it.`);
@@ -145,10 +208,12 @@ export async function runInit(o: InitOptions): Promise<InitResult> {
     workspace_id: workspaceId,
     changes,
     warnings,
-    next_steps: [...(pl?.nextSteps ?? []), "Run `npx -y hydradb@latest doctor` to store and recall a first memory."],
+    next_steps: [...(pl?.nextSteps ?? []), "Run `npx -y @hydradb/cli@latest doctor` to store and recall a first memory."],
     restart: pl?.restart,
     tooling: pl?.tooling,
     env_file: info.envFile,
+    key: keySource,
+    key_label: keyLabel,
   };
 }
 
@@ -159,7 +224,11 @@ export function formatInit(r: InitResult, workspaceName?: string): string {
   out.push("HydraDB setup complete", "──────────────────────────────");
   out.push(`✓ Folder linked to ${r.database}${workspaceName ? ` (${workspaceName})` : ""}`);
   const env = r.changes.find((c) => c.path === r.env_file);
-  if (env) out.push(`✓ HYDRADB_API_KEY in ${r.env_file} (not displayed)`);
+  if (env) {
+    const whose =
+      r.key === "project" ? `a new key for this folder${r.key_label ? `, "${r.key_label}"` : ""}` : r.key === "existing" ? "the key already there" : "your login key";
+    out.push(`✓ HYDRADB_API_KEY in ${r.env_file}: ${whose} (not displayed)`);
+  }
   if (r.tooling) out.push(`✓ ${r.tooling}`);
   for (const w of r.warnings) out.push(`! ${w}`);
   if (r.restart) out.push("", `⚡ ${r.restart}`);

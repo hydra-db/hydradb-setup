@@ -50,7 +50,7 @@ test("claude-code without the claude binary: enables the plugin in ~/.claude/set
   assert.deepEqual(st.extraKnownMarketplaces.hydradb, { source: { source: "github", repo: "hydra-db/hydradb-claude-code" } });
   const mcp = JSON.parse(read(path.join(s.dir, ".mcp.json")));
   assert.deepEqual(Object.keys(mcp.mcpServers).sort(), ["github", "hydradb"]);
-  assert.deepEqual(mcp.mcpServers.hydradb, { type: "stdio", command: "npx", args: ["-y", "hydradb@0", "mcp"] });
+  assert.deepEqual(mcp.mcpServers.hydradb, { type: "http", url: "https://mcp.hydradb.com" });
   assert.deepEqual(JSON.parse(read(path.join(s.dir, ".hydradb-plugin.local.json"))), { apiKey: KEY, tenantId: "db1" });
   assert.match(read(path.join(s.dir, "CLAUDE.md")), /HydraDB/);
 });
@@ -71,7 +71,7 @@ test("claude-code --key-from-env (cloud): no plugin, no key file, still .mcp.jso
   const c = ctx(s, new FakeRunner(["claude"]), { keyFromEnv: true, apiKey: undefined });
   const ch = await applyPlan(plan("claude-code", c), c);
   assert.ok(!fs.existsSync(path.join(s.dir, ".hydradb-plugin.local.json")));
-  assert.ok(fs.existsSync(path.join(s.dir, ".mcp.json")));
+  assert.deepEqual(JSON.parse(read(path.join(s.dir, ".mcp.json"))).mcpServers.hydradb, { type: "stdio", command: "npx", args: ["-y", "@hydradb/cli@0", "mcp"] }, "cloud: no browser, so the launcher");
   assert.equal(ch.filter((x) => x.command).length, 0);
 });
 
@@ -83,7 +83,7 @@ test("codex: falls back to appending a TOML table, leaving the rest of config.to
   await applyPlan(plan("codex", ctx(s)), ctx(s));
   const after = read(toml);
   assert.ok(after.startsWith(original));
-  assert.match(after, /\[mcp_servers\.hydradb\]\ncommand = "npx"\nargs = \["-y", "hydradb@0", "mcp"\]\n$/);
+  assert.match(after, /\[mcp_servers\.hydradb\]\nurl = "https:\/\/mcp\.hydradb\.com"\n$/);
   assert.ok(fs.existsSync(path.join(s.home, ".agents", "skills", "hydradb", "SKILL.md")));
   assert.match(read(path.join(s.home, ".agents", "skills", "hydradb", "SKILL.md")), /^---\nname: hydradb\ndescription: /);
 });
@@ -92,7 +92,8 @@ test("codex with the codex binary: runs `codex mcp add` once; skips it when the 
   const s = sandbox(); t.after(s.cleanup);
   const r = new FakeRunner(["codex"]);
   await applyPlan(plan("codex", ctx(s, r)), ctx(s, r));
-  assert.deepEqual(r.calls[0]?.args, ["mcp", "add", "hydradb", "--", "npx", "-y", "hydradb@0", "mcp"]);
+  assert.deepEqual(r.calls[0]?.args, ["mcp", "add", "hydradb", "--url", "https://mcp.hydradb.com"]);
+  assert.match(plan("codex", ctx(s, r)).nextSteps.join(" "), /codex mcp login hydradb/);
   write(path.join(s.home, ".codex", "config.toml"), "[mcp_servers.hydradb]\ncommand = \"npx\"\n");
   const r2 = new FakeRunner(["codex"]);
   await applyPlan(plan("codex", ctx(s, r2)), ctx(s, r2));
@@ -106,14 +107,15 @@ test("cursor: .cursor/mcp.json keeps other servers; rule is a .mdc with frontmat
   const text = read(path.join(s.dir, ".cursor", "mcp.json"));
   assert.match(text, /^\{\n\t"mcpServers"/, "tab indentation kept");
   assert.deepEqual(Object.keys(JSON.parse(text).mcpServers), ["linear", "hydradb"]);
+  assert.deepEqual(JSON.parse(text).mcpServers.hydradb, { url: "https://mcp.hydradb.com" });
   assert.match(read(path.join(s.dir, ".cursor", "rules", "hydradb.mdc")), /^---\ndescription: .*\nalwaysApply: false\n---/);
 });
 
-test("vscode: uses the `servers` shape with type stdio", async (t) => {
+test("vscode: uses the `servers` shape with type http and the hosted URL", async (t) => {
   const s = sandbox(); t.after(s.cleanup);
   await applyPlan(plan("vscode", ctx(s)), ctx(s));
   const j = JSON.parse(read(path.join(s.dir, ".vscode", "mcp.json")));
-  assert.deepEqual(j.servers.hydradb, { type: "stdio", command: "npx", args: ["-y", "hydradb@0", "mcp"] });
+  assert.deepEqual(j.servers.hydradb, { type: "http", url: "https://mcp.hydradb.com" });
   assert.match(read(path.join(s.dir, ".github", "instructions", "hydradb.instructions.md")), /applyTo: "\*\*"/);
 });
 
@@ -126,25 +128,23 @@ test("a config that isn't valid JSON is reported and left alone", async (t) => {
   assert.equal(ch.find((c) => c.path === f)?.action, "skipped");
 });
 
-test("windsurf: new Devin path always; legacy Windsurf file only when it already exists", async (t) => {
+test("windsurf: Devin user config gets the hosted URL with transport http; the legacy Windsurf file is left alone", async (t) => {
   const s = sandbox(); t.after(s.cleanup);
+  const legacy = path.join(s.home, ".codeium", "windsurf", "mcp_config.json");
+  write(legacy, JSON.stringify({ mcpServers: { a: { serverUrl: "https://a" } } }));
   await applyPlan(plan("windsurf", ctx(s)), ctx(s));
-  assert.ok(fs.existsSync(path.join(s.home, ".config", "devin", "mcp_config.json")));
-  assert.ok(!fs.existsSync(path.join(s.home, ".codeium", "windsurf", "mcp_config.json")));
-  const s2 = sandbox(); t.after(s2.cleanup);
-  write(path.join(s2.home, ".codeium", "windsurf", "mcp_config.json"), JSON.stringify({ mcpServers: { a: { serverUrl: "https://a" } } }));
-  await applyPlan(plan("windsurf", ctx(s2)), ctx(s2));
-  assert.deepEqual(Object.keys(JSON.parse(read(path.join(s2.home, ".codeium", "windsurf", "mcp_config.json"))).mcpServers), ["a", "hydradb"]);
+  assert.deepEqual(JSON.parse(read(path.join(s.home, ".config", "devin", "mcp_config.json"))).mcpServers.hydradb, { url: "https://mcp.hydradb.com", transport: "http" });
+  assert.deepEqual(Object.keys(JSON.parse(read(legacy)).mcpServers), ["a"]);
 });
 
 test("gemini: Antigravity config always; Gemini CLI settings only when gemini is installed", async (t) => {
   const s = sandbox(); t.after(s.cleanup);
   await applyPlan(plan("gemini", ctx(s)), ctx(s));
-  assert.ok(fs.existsSync(path.join(s.dir, ".agents", "mcp_config.json")));
+  assert.deepEqual(JSON.parse(read(path.join(s.dir, ".agents", "mcp_config.json"))).mcpServers.hydradb, { serverUrl: "https://mcp.hydradb.com" });
   assert.ok(!fs.existsSync(path.join(s.dir, ".gemini", "settings.json")));
   const r = new FakeRunner(["gemini"]);
   await applyPlan(plan("gemini", ctx(s, r)), ctx(s, r));
-  assert.deepEqual(JSON.parse(read(path.join(s.dir, ".gemini", "settings.json"))).mcpServers.hydradb.args, ["-y", "hydradb@0", "mcp"]);
+  assert.deepEqual(JSON.parse(read(path.join(s.dir, ".gemini", "settings.json"))).mcpServers.hydradb, { httpUrl: "https://mcp.hydradb.com" });
 });
 
 test("openclaw: installs the npm plugin with --force when openclaw is on PATH, else says how", async (t) => {
@@ -189,4 +189,35 @@ test("detectTooling finds what was installed", async (t) => {
   const s = sandbox(); t.after(s.cleanup);
   for (const a of ["cursor", "vscode", "codex"] as AgentId[]) await applyPlan(plan(a, ctx(s)), ctx(s));
   assert.deepEqual(detectTooling(s.dir, s.home).sort(), ["codex", "cursor", "vscode"]);
+});
+
+test("copilot-cli keeps the local launcher (remote OAuth not documented for it); no key in its config", async (t) => {
+  const s = sandbox(); t.after(s.cleanup);
+  await applyPlan(plan("copilot-cli", ctx(s)), ctx(s));
+  const entry = JSON.parse(read(path.join(s.home, ".copilot", "mcp-config.json"))).mcpServers.hydradb;
+  assert.deepEqual(entry, { type: "local", command: "npx", args: ["-y", "@hydradb/cli@0", "mcp"], tools: ["*"] });
+});
+
+test("hosted-MCP agents: the entry is only the URL (no key, env, headers or command) and the summary says to approve in the browser", async (t) => {
+  const hosted: [AgentId, string[], string[]][] = [
+    ["claude-code", [".mcp.json"], ["mcpServers"]],
+    ["cursor", [".cursor", "mcp.json"], ["mcpServers"]],
+    ["vscode", [".vscode", "mcp.json"], ["servers"]],
+    ["gemini", [".agents", "mcp_config.json"], ["mcpServers"]],
+  ];
+  for (const [agent, file, [container]] of hosted) {
+    const s = sandbox(); t.after(s.cleanup);
+    const pl = plan(agent, ctx(s));
+    await applyPlan(pl, ctx(s));
+    const entry = JSON.parse(read(path.join(s.dir, ...file)))[container!].hydradb as Record<string, unknown>;
+    assert.ok(Object.values(entry).includes("https://mcp.hydradb.com"), agent);
+    for (const k of ["command", "args", "env", "headers"]) assert.ok(!(k in entry), `${agent} has ${k}`);
+    assert.match(pl.nextSteps.join(" ") + pl.restart, /browser|Authenticate/i, agent);
+  }
+});
+
+test("generic prints the hosted config first and the launcher as the fallback", (t) => {
+  const s = sandbox(); t.after(s.cleanup);
+  const steps = plan("generic", ctx(s)).nextSteps.join("\n");
+  assert.ok(steps.indexOf("https://mcp.hydradb.com") < steps.indexOf("@hydradb/cli@0"));
 });

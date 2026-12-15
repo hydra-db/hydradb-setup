@@ -1,40 +1,42 @@
-# hydradb (setup tool)
+# @hydradb/cli (setup tool, command `hydradb`)
 
-`npx -y hydradb@latest <command>` sets up HydraDB in a project and in the user's coding agent. It is what the dashboard's "paste this into your agent" prompt runs. Node 18+, no runtime dependencies.
+`npx -y @hydradb/cli@latest <command>` sets up HydraDB in a project and in the user's coding agent. It is what the dashboard's "paste this into your agent" prompt runs. Node 18+, no runtime dependencies.
 
 ## Commands
 
 | Command | What it does |
 |---|---|
-| `login` | Browser sign-in (OAuth 2.1 code + PKCE S256, client `hydradb-cli`, redirect to `http://127.0.0.1:<port>/callback`). The dashboard returns a workspace key once; it is saved to `~/.hydradb/config.json` (folder 0700, file 0600). The sign-in link is always printed to stderr; `--no-browser` only prints it. `--workspace`/`--database` preselect on the consent page. Times out after 5 minutes (`--timeout <s>`). |
-| `init` | Links the folder (`.hydradb`: workspace, database, optional collection; no secret), writes `HYDRADB_API_KEY` and `HYDRADB_DATABASE` to `.env.local` (`.env` for Python) without printing them, git-ignores the key files, installs `@hydradb/sdk` or `hydradb-sdk` with the project's package manager, and sets up the agent named by `--agent`. Re-running changes nothing. Refuses `$HOME` and `/` unless `--force`. |
+| `login` | Signs this computer in once. Browser sign-in (OAuth 2.1 code + PKCE S256, client `hydradb-cli`, redirect to `http://127.0.0.1:<port>/callback`). The dashboard returns the login key once; it is saved to `~/.hydradb/config.json` (folder 0700, file 0600) and is only used to make a key per folder. The sign-in link is always printed to stderr; `--no-browser` only prints it. `--workspace`/`--database` preselect on the consent page. Times out after 5 minutes (`--timeout <s>`). |
+| `init` | Links the folder (`.hydradb`: workspace, database, optional collection; no secret), creates a key of its own for this folder (`POST /cli/keys` with the login key, labelled "<folder> on <computer>"), writes it as `HYDRADB_API_KEY` with `HYDRADB_DATABASE` to `.env.local` (`.env` for Python) without printing it, and records the key's id and label (never the secret) in `~/.hydradb/config.json`. A folder that already has a key keeps it. If the server can't make folder keys yet (404) or can't be reached, the folder gets the login key with a warning, and the next `init` replaces it. Then it git-ignores the key files, installs `@hydradb/sdk` or `hydradb-sdk` with the project's package manager, and sets up the agent named by `--agent`. Re-running changes nothing. Refuses `$HOME` and `/` unless `--force`. |
 | `doctor` | Finds the key (env → `.env.local` → `.env` → `.hydradb` → CLI login), checks it, checks the database is ready, stores a memory in the collection `hydradb-setup-check` and recalls it. 401, 402 (`PLAN_LIMITED`, `DAILY_READ_LIMIT`, `DAILY_LIMIT`), 404 and 429 come back in plain words. Exit 1 on any failure. |
-| `status` | Signed-in user, linked database, masked key and where it came from, which agents have HydraDB tooling. |
-| `mcp` | The MCP launcher every agent config points at: resolves the key like `doctor` and starts `npx -y @hydradb/mcp@^1.1.0` with it in the environment. stdio, exit code and signals pass through. |
-| `logout` | Deletes `~/.hydradb/config.json`. The key stays valid until revoked in the dashboard. |
+| `status` | Signed-in user, linked database, masked key and where it came from, which agents have HydraDB tooling, and the folder keys this computer made. |
+| `mcp` | The local MCP launcher, used only by agents that can't use the hosted server with browser sign-in: resolves the key like `doctor` and starts `npx -y @hydradb/mcp@^1.1.0` with it in the environment. stdio, exit code and signals pass through. |
+| `logout` | Deletes `~/.hydradb/config.json` and lists the folder keys this computer made: they keep working until revoked in the dashboard under API keys (labelled "<folder> on <computer>"). `logout --revoke` first revokes each of them and the login key (`DELETE /cli/keys/{id}`), reporting each result. |
 
 Global: `--json` (machine output on stdout; progress on stderr), `-y/--yes`, `--help`, `--version`, `--dashboard-url`, `--base-url` (or `HYDRADB_DASHBOARD_URL`, `HYDRADB_BASE_URL`). `HYDRADB_CONFIG_DIR` moves `~/.hydradb`.
 
 `init` flags: `--agent <id>`, `--workspace`, `--database`, `--collection`, `--goal agent|knowledge|coding|explore` (`coding` skips the SDK), `--key-from-env` (cloud agents: use `HYDRADB_API_KEY` from the environment, write no key anywhere), `--no-sdk`, `--dir`, `--force`.
 
-Without a login, an interactive `init` runs `login` first. With `-y` or `--json` and no terminal it stops and says to run `npx -y hydradb@latest login`, because an agent must show the user the sign-in link itself.
+Without a login, an interactive `init` runs `login` first. With `-y` or `--json` and no terminal it stops and says to run `npx -y @hydradb/cli@latest login`, because an agent must show the user the sign-in link itself.
 
 ## What each `--agent` writes
 
-Every MCP entry is `{"command": "npx", "args": ["-y", "hydradb@0", "mcp"]}`: no agent config file ever holds a key. JSON files keep their other entries, indentation and line endings; a file that isn't valid JSON is reported and left alone. Notes in shared files sit between `<!-- hydradb:start -->` and `<!-- hydradb:end -->` and are replaced in place on re-run.
+Agents that support a remote MCP server with their own browser sign-in get only the hosted URL `https://mcp.hydradb.com`: no key, no env, no local process. The agent asks the user to approve HydraDB in the browser the first time. Agents that can't (Copilot CLI, and cloud sessions with `--key-from-env`) get the local launcher `{"command": "npx", "args": ["-y", "@hydradb/cli@0", "mcp"]}`, which reads the key at start-up. No agent config file ever holds a key. JSON files keep their other entries, indentation and line endings; a file that isn't valid JSON is reported and left alone. Notes in shared files sit between `<!-- hydradb:start -->` and `<!-- hydradb:end -->` and are replaced in place on re-run.
 
 | `--agent` | Writes / runs |
 |---|---|
-| `claude-code` | `claude plugin marketplace add hydra-db/hydradb-claude-code` + `claude plugin install hydradb@hydradb --scope user --yes` if `claude` is on PATH, else `~/.claude/settings.json` (`extraKnownMarketplaces.hydradb`, `enabledPlugins["hydradb@hydradb"]`); `.mcp.json` (`type: "stdio"`); `CLAUDE.md` section; git-ignored `.hydradb-plugin.local.json` `{apiKey, tenantId}` until the plugin reads `.env.local`. With `--key-from-env`: only `.mcp.json` and `CLAUDE.md`. |
-| `codex` | `codex mcp add hydradb -- npx -y hydradb@0 mcp` if `codex` is on PATH (or the command fails → fallback), else appends `[mcp_servers.hydradb]` to `~/.codex/config.toml` without touching the rest; `~/.agents/skills/hydradb/SKILL.md`; `AGENTS.md` section. With `--key-from-env`: only `AGENTS.md`. |
-| `cursor` | `.cursor/mcp.json` (`mcpServers`), `.cursor/rules/hydradb.mdc`. With `--key-from-env`: only the rule. |
-| `vscode` | `.vscode/mcp.json` (`servers`, `type: "stdio"`), `.github/instructions/hydradb.instructions.md`. |
-| `copilot-cli` | `~/.copilot/mcp-config.json` (`mcpServers`, `type: "local"`, `tools: ["*"]`), `.github/instructions/hydradb.instructions.md`. |
+| `claude-code` | `claude plugin marketplace add hydra-db/hydradb-claude-code` + `claude plugin install hydradb@hydradb --scope user --yes` if `claude` is on PATH, else `~/.claude/settings.json` (`extraKnownMarketplaces.hydradb`, `enabledPlugins["hydradb@hydradb"]`); `.mcp.json` (`{"type": "http", "url": "https://mcp.hydradb.com"}`; approve with `/mcp` → Authenticate or `claude mcp login hydradb`); `CLAUDE.md` section; git-ignored `.hydradb-plugin.local.json` `{apiKey, tenantId}`, needed only by the plugin's hooks until the plugin reads `.env.local`. With `--key-from-env`: `.mcp.json` with the launcher (no browser in a cloud session) and `CLAUDE.md`. |
+| `codex` | `codex mcp add hydradb --url https://mcp.hydradb.com` if `codex` is on PATH (or the command fails → fallback), else appends `[mcp_servers.hydradb]` `url = "https://mcp.hydradb.com"` to `~/.codex/config.toml` without touching the rest; tells the user to run `codex mcp login hydradb`; `~/.agents/skills/hydradb/SKILL.md`; `AGENTS.md` section. With `--key-from-env`: only `AGENTS.md`. |
+| `cursor` | `.cursor/mcp.json` (`mcpServers.hydradb.url`), `.cursor/rules/hydradb.mdc`. With `--key-from-env`: only the rule. |
+| `vscode` | `.vscode/mcp.json` (`servers`, `type: "http"`, `url`; this file is VS Code's "Local harness", deprecated with removal planned for Feb 2027), `.github/instructions/hydradb.instructions.md`. |
+| `copilot-cli` | `~/.copilot/mcp-config.json` (`mcpServers`, `type: "local"`, the launcher, `tools: ["*"]`: its docs show only header auth for remote servers), `.github/instructions/hydradb.instructions.md`. |
 | `copilot-agent` | `.github/instructions/hydradb.instructions.md`; prints the repository secrets and MCP JSON to paste in GitHub settings. |
-| `windsurf` | `~/.config/devin/mcp_config.json`; the legacy `~/.codeium/windsurf/mcp_config.json` only if it already exists; `.devin/rules/hydradb.md`. |
-| `gemini` | `.agents/mcp_config.json` (Antigravity), `.agents/skills/hydradb/SKILL.md`, `GEMINI.md` section; `.gemini/settings.json` only if `gemini` is on PATH. |
+| `windsurf` | `~/.config/devin/mcp_config.json` (`url`, `transport: "http"`; Authenticate in the app or `devin mcp login hydradb`); `.devin/rules/hydradb.md`. |
+| `gemini` | `.agents/mcp_config.json` (Antigravity, `serverUrl`), `.agents/skills/hydradb/SKILL.md`, `GEMINI.md` section; `.gemini/settings.json` (`httpUrl`) only if `gemini` is on PATH. |
 | `openclaw` | `openclaw plugins install npm:@hydradb/openclaw --force` if `openclaw` is on PATH, else says to run it on the gateway machine. |
-| `generic` | `AGENTS.md` section, `.agents/skills/hydradb/SKILL.md`; prints the MCP config. |
+| `generic` | `AGENTS.md` section, `.agents/skills/hydradb/SKILL.md`; prints the hosted MCP config, and the launcher config as the fallback. |
+
+Config shapes were checked against each agent's docs on 15 Dec 2026; the links are at the top of `src/agents/index.ts`.
 
 After setup, `init` makes one authenticated read (`GET /databases/status`) with the header `X-HydraDB-Setup-Agent: <id>` so the dashboard can see the agent connect. A network failure there is a warning.
 
@@ -42,7 +44,8 @@ After setup, `init` makes one authenticated read (`GET /databases/status`) with 
 
 - The key is never printed: output shows `hdb_…last4` at most, and `--json` output holds no key.
 - `~/.hydradb/config.json` and the env file are written 0600 through a temp file and rename.
-- Agent configs hold only the launcher; the key is read at MCP start-up.
+- Agent configs hold only the hosted URL (sign-in happens in the agent, in the browser) or the launcher (the key is read at start-up).
+- One login per computer, one key per folder: revoking one folder's key (dashboard → API keys) leaves the others working.
 - `.env.local`/`.env` and `.hydradb-plugin.local.json` are added to `.gitignore`. `.hydradb` holds no secret and is meant to be committed.
 - The browser is opened with an argument array (`open`, `xdg-open`, `rundll32`), never a shell string. The OAuth `state` is checked; the loopback server listens on 127.0.0.1 only and closes after one callback.
 

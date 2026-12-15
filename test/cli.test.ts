@@ -34,7 +34,7 @@ test("init --json without a login fails with ok:false and the login command", as
   const s = sandbox(); t.after(s.cleanup);
   const h = io(s);
   assert.equal(await run(["init", "--json", "--database", "db1"], h.io), 1);
-  assert.match(JSON.parse(h.out.join("")).error, /hydradb@latest login/);
+  assert.match(JSON.parse(h.out.join("")).error, /@hydradb\/cli@latest login/);
 });
 
 test("status masks the key; logout removes the login", async (t) => {
@@ -66,4 +66,78 @@ test("--help, --version, unknown command", async (t) => {
   assert.equal(await run(["--version"], h.io), 0);
   assert.equal(await run(["--help"], h.io), 0);
   assert.equal(await run(["frobnicate"], h.io), 1);
+});
+
+function signedInWithFolderKeys(s: { env: Record<string, string>; dir: string }) {
+  writeLogin(s.env, {
+    version: 1, api_key: KEY, api_key_source: "cli", base_url: "https://api.hydradb.com", dashboard_url: "https://d", created_at: "x",
+    project_keys: [
+      { api_key_id: "hdb_live_A1", label: "app on mbp", folder: s.dir, created_at: "x" },
+      { api_key_id: "hdb_live_B2", label: "other on mbp", folder: path.join(s.dir, "..", "other"), created_at: "x" },
+    ],
+  });
+}
+
+test("status lists the folder keys this computer made (labels only)", async (t) => {
+  const s = sandbox(); t.after(s.cleanup);
+  signedInWithFolderKeys(s);
+  const h = io(s);
+  await run(["status"], h.io);
+  assert.match(h.out.join(""), /"app on mbp"/);
+  assert.match(h.out.join(""), /"other on mbp"/);
+});
+
+test("logout without --revoke: deletes the login, revokes nothing, says where to revoke the folder keys", async (t) => {
+  const s = sandbox(); t.after(s.cleanup);
+  signedInWithFolderKeys(s);
+  const ff = fakeFetch({});
+  const h = io(s, ff.fn);
+  assert.equal(await run(["logout"], h.io), 0);
+  assert.equal(ff.calls.length, 0);
+  const text = h.out.join("");
+  assert.match(text, /still work/);
+  assert.match(text, /"app on mbp"/);
+  assert.match(text, /API keys \(they're labelled '<folder> on <computer>'\)/);
+  assert.ok(!text.includes(KEY));
+  const h2 = io(s);
+  await run(["status", "--json"], h2.io);
+  assert.equal(JSON.parse(h2.out.join("")).signed_in, false);
+});
+
+test("logout --revoke: revokes each folder key, then the login key, then deletes the login", async (t) => {
+  const s = sandbox(); t.after(s.cleanup);
+  signedInWithFolderKeys(s);
+  const ff = fakeFetch({
+    "DELETE /cli/keys/hdb_live_A1": () => ({ status: 200, body: { data: { revoked: true } } }),
+    "DELETE /cli/keys/hdb_live_B2": () => ({ status: 200, body: { data: { revoked: true } } }),
+    "DELETE /cli/keys/hdb_live_TESTKEY000": () => ({ status: 200, body: { data: { revoked: true } } }),
+  });
+  const h = io(s, ff.fn);
+  assert.equal(await run(["logout", "--revoke", "--json"], h.io), 0, h.out.join(""));
+  assert.deepEqual(ff.calls.map((c) => `${c.method} ${c.url.pathname}`), [
+    "DELETE /cli/keys/hdb_live_A1",
+    "DELETE /cli/keys/hdb_live_B2",
+    "DELETE /cli/keys/hdb_live_TESTKEY000",
+  ]);
+  assert.ok(ff.calls.every((c) => c.headers.Authorization === `Bearer ${KEY}`));
+  const obj = JSON.parse(h.out.join(""));
+  assert.equal(obj.removed, true);
+  assert.ok(obj.revoked.every((r: { ok: boolean }) => r.ok));
+  assert.ok(!h.out.join("").includes(KEY));
+});
+
+test("logout --revoke reports a failure and exits 1, but still signs out", async (t) => {
+  const s = sandbox(); t.after(s.cleanup);
+  signedInWithFolderKeys(s);
+  const ff = fakeFetch({
+    "DELETE /cli/keys/hdb_live_A1": () => ({ status: 500, body: {} }),
+    "DELETE /cli/keys/hdb_live_TESTKEY000": () => ({ status: 200, body: {} }),
+  });
+  const h = io(s, ff.fn);
+  assert.equal(await run(["logout", "--revoke"], h.io), 1);
+  assert.match(h.out.join(""), /✗ revoked "app on mbp"/);
+  assert.match(h.out.join(""), /✓ revoked "other on mbp"/, "404 = already gone");
+  const h2 = io(s);
+  await run(["status", "--json"], h2.io);
+  assert.equal(JSON.parse(h2.out.join("")).signed_in, false);
 });

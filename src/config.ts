@@ -28,6 +28,15 @@ export type LoginConfig = {
   database?: string;
   email?: string;
   created_at: string;
+  /** Keys `init` made for project folders with this login. Never the secret. */
+  project_keys?: ProjectKeyRecord[];
+};
+
+export type ProjectKeyRecord = {
+  api_key_id: string;
+  label: string;
+  folder: string;
+  created_at: string;
 };
 
 export function homeDir(env: Env): string {
@@ -84,6 +93,21 @@ export function deleteLogin(env: Env): boolean {
   } catch {
     return false;
   }
+}
+
+/** The id part of a key (`<prefix>_<env>_<id>.<secret>` → before the dot); never the secret. */
+export function keyIdOf(key: string): string | null {
+  const i = key.indexOf(".");
+  return i > 0 ? key.slice(0, i) : null;
+}
+
+/** Remember a project key this login made (id and label only). Keeps one record per folder. */
+export function recordProjectKey(env: Env, rec: ProjectKeyRecord): void {
+  const cfg = readLogin(env);
+  if (!cfg) return;
+  const keys = (cfg.project_keys ?? []).filter((k) => k.folder !== rec.folder && k.api_key_id !== rec.api_key_id);
+  keys.push(rec);
+  writeLogin(env, { ...cfg, project_keys: keys });
 }
 
 /** "hdb_…3f9a": enough to tell two keys apart, never enough to use one. */

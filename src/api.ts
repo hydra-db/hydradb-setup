@@ -7,6 +7,8 @@
  *   POST /context/ingest   (multipart)      type=memory, database, collection, memories=[…]
  *   GET  /context/status?database=&collection=&ids=   data.statuses[0].indexing_status
  *   POST /query            (JSON)           data.chunks
+ *   POST /cli/keys         (JSON)           a per-folder key, with the CLI login key
+ *   DELETE /cli/keys/{id}                   revoke one of those, or the login key
  *
  * Every response is an envelope: read `data`, errors in `error.code`.
  */
@@ -23,7 +25,7 @@ export type ApiError = {
 
 export type ApiResult<T> = { ok: true; status: number; data: T } | { ok: false; error: ApiError };
 
-export const USER_AGENT = "hydradb-setup/0.1.0";
+export const USER_AGENT = "hydradb-cli/0.1.0";
 
 export class HydraApi {
   constructor(
@@ -74,6 +76,18 @@ export class HydraApi {
     return { ok: true, status: res.status, data: (env && typeof env === "object" && "data" in env ? env.data : parsed) as T };
   }
 
+  /** A key of its own for one project folder, made with the CLI login key (POST /cli/keys). */
+  createProjectKey(folder: string, device: string) {
+    return this.request<{ api_key_id?: string; full_api_key?: string; label?: string; created_at?: string; workspace_id?: string }>("POST", "/cli/keys", {
+      json: { folder, device },
+    });
+  }
+
+  /** Revoke a project key this login made, or the login key itself (DELETE /cli/keys/{id}). */
+  revokeKey(apiKeyId: string) {
+    return this.request<unknown>("DELETE", `/cli/keys/${encodeURIComponent(apiKeyId)}`);
+  }
+
   listDatabases() {
     return this.request<unknown>("GET", "/databases");
   }
@@ -114,7 +128,7 @@ export function explainError(status: number, body: unknown, raw = ""): ApiError 
   const code = errObj?.code ?? b.code;
   const message = errObj?.message ?? (typeof b.error === "string" ? b.error : undefined) ?? b.message ?? (raw.slice(0, 300) || `HTTP ${status}`);
   let explain: string;
-  if (status === 401) explain = "The API key was refused. It may have been revoked: run `npx -y hydradb@latest login` again.";
+  if (status === 401) explain = "The API key was refused. It may have been revoked: run `npx -y @hydradb/cli@latest login` again.";
   else if (status === 403) explain = "This key is not allowed to do that in this workspace (for example a read-only member's key).";
   else if (status === 402 && code === "PLAN_LIMITED")
     explain = "Your workspace is in limited mode (the starter credit is used up or has expired): reads still work, new memories and uploads don't. Upgrade at https://dashboard.hydradb.com/billing.";

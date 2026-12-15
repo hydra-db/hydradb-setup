@@ -1,0 +1,34 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
+
+// dist-test/test → repo root
+const ROOT = path.resolve(__dirname, "..", "..");
+
+function files(dir: string): string[] {
+  const out: string[] = [];
+  for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
+    if (["node_modules", "dist", "dist-test", ".git"].includes(e.name)) continue;
+    const p = path.join(dir, e.name);
+    if (e.isDirectory()) out.push(...files(p));
+    else if (/\.(ts|md|json|js)$/.test(e.name) && e.name !== "package-lock.json") out.push(p);
+  }
+  return out;
+}
+
+test("the package is @hydradb/cli with the bin hydradb", () => {
+  const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, "package.json"), "utf8"));
+  assert.equal(pkg.name, "@hydradb/cli");
+  assert.deepEqual(Object.keys(pkg.bin), ["hydradb"]);
+});
+
+test("no stale unscoped package references remain", () => {
+  // `hydradb@hydradb` is the Claude Code plugin id, not the npm package.
+  const stale = /npx (-y )?hydradb\b|(?<![\w/@-])hydradb@(latest|0|\^|\d)/;
+  for (const f of files(ROOT)) {
+    if (f.endsWith("rename.test.ts")) continue;
+    const text = fs.readFileSync(f, "utf8");
+    assert.doesNotMatch(text, stale, path.relative(ROOT, f));
+  }
+});

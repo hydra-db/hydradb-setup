@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { runInit, refuseDir, InitError, formatInit } from "../src/init";
-import { writeLogin } from "../src/config";
+import { readLogin, writeLogin } from "../src/config";
 import { FakeRunner } from "../src/runner";
 import { sandbox, read, write, fakeFetch, KEY } from "./helpers";
 
@@ -28,7 +28,7 @@ test("init in the home folder fails before touching anything", async (t) => {
 
 test("not signed in and non-interactive: clear message naming the login command", async (t) => {
   const s = sandbox(); t.after(s.cleanup);
-  await assert.rejects(runInit({ dir: s.dir, home: s.home, env: s.env, runner: new FakeRunner(), fetchFn: ready().fn, database: "db1" }), /npx -y hydradb@latest login/);
+  await assert.rejects(runInit({ dir: s.dir, home: s.home, env: s.env, runner: new FakeRunner(), fetchFn: ready().fn, database: "db1" }), /npx -y @hydradb\/cli@latest login/);
 });
 
 test("full init for cursor in a pnpm project: link, env, gitignore, SDK, tooling, setup-agent header", async (t) => {
@@ -45,8 +45,9 @@ test("full init for cursor in a pnpm project: link, env, gitignore, SDK, tooling
   assert.match(read(path.join(s.dir, ".gitignore")), /^\.env\.local$/m);
   assert.deepEqual(runner.calls[0], { bin: "pnpm", args: ["add", "@hydradb/sdk"], cwd: s.dir });
   assert.ok(fs.existsSync(path.join(s.dir, ".cursor", "mcp.json")));
-  assert.equal(ff.calls[0]?.headers["X-HydraDB-Setup-Agent"], "cursor");
-  assert.equal(ff.calls[0]?.headers.Authorization, `Bearer ${KEY}`);
+  const check = ff.calls.find((c) => c.url.pathname === "/databases/status");
+  assert.equal(check?.headers["X-HydraDB-Setup-Agent"], "cursor");
+  assert.equal(check?.headers.Authorization, `Bearer ${KEY}`);
   const text = formatInit(r, "W");
   assert.match(text, /HydraDB setup complete/);
   assert.ok(!text.includes(KEY) && !JSON.stringify(r).includes(KEY), "key never in output");
@@ -83,4 +84,72 @@ test("an unreachable API is a warning, not a failure", async (t) => {
   const r = await runInit({ dir: s.dir, home: s.home, env: s.env, runner: new FakeRunner(), fetchFn: async () => { throw new Error("offline"); }, database: "db1" });
   assert.equal(r.ok, true);
   assert.match(r.warnings.join(" "), /Couldn't confirm/);
+  assert.match(r.warnings.join(" "), /uses your login key for now/);
+});
+
+const PROJECT_KEY = "hdb_live_PROJ0001.projsecretprojsecret7777";
+function withKeys(status = 201, body: unknown = { success: true, data: { api_key_id: "hdb_live_PROJ0001", full_api_key: PROJECT_KEY, label: "app on mbp", created_at: "2026-12-15T01:00:00Z", workspace_id: "ws1" } }) {
+  const posts: { auth: string; body: unknown }[] = [];
+  const ff = fakeFetch({
+    "GET /databases/status": () => ({ status: 200, body: { data: { infra: { ready_for_ingestion: true } } } }),
+    "POST /cli/keys": (_u, init) => {
+      posts.push({ auth: (init?.headers as Record<string, string>).Authorization!, body: JSON.parse(String(init?.body)) });
+      return { status, body };
+    },
+  });
+  return { ...ff, posts };
+}
+
+test("init makes a key for this folder with the login key, writes it to .env.local and records it (never the secret)", async (t) => {
+  const s = sandbox(); t.after(s.cleanup);
+  signIn(s.env);
+  const ff = withKeys();
+  const r = await runInit({ dir: s.dir, home: s.home, env: s.env, runner: new FakeRunner(), fetchFn: ff.fn, database: "db1", noSdk: true, device: "mbp" });
+  assert.equal(r.key, "project");
+  assert.deepEqual(ff.posts, [{ auth: `Bearer ${KEY}`, body: { folder: "app", device: "mbp" } }]);
+  const env = read(path.join(s.dir, ".env.local"));
+  assert.match(env, /^HYDRADB_API_KEY=hdb_live_PROJ0001\./m);
+  assert.ok(!env.includes(KEY), "login key not in the project");
+  const lg = readLogin(s.env)!;
+  assert.equal(lg.api_key, KEY, "login unchanged");
+  assert.deepEqual(lg.project_keys, [{ api_key_id: "hdb_live_PROJ0001", label: "app on mbp", folder: path.resolve(s.dir), created_at: "2026-12-15T01:00:00Z" }]);
+  assert.ok(!read(path.join(s.env.HYDRADB_CONFIG_DIR!, "config.json")).includes("projsecret"), "secret not recorded");
+  const text = formatInit(r);
+  assert.ok(!text.includes(PROJECT_KEY) && !JSON.stringify(r).includes(PROJECT_KEY), "key never printed");
+  assert.match(text, /a new key for this folder, "app on mbp"/);
+  // The setup check uses the folder key.
+  assert.equal(ff.calls.find((c) => c.url.pathname === "/databases/status")?.headers.Authorization, `Bearer ${PROJECT_KEY}`);
+
+  const again = await runInit({ dir: s.dir, home: s.home, env: s.env, runner: new FakeRunner(), fetchFn: ff.fn, database: "db1", noSdk: true, device: "mbp" });
+  assert.equal(again.key, "existing");
+  assert.equal(ff.posts.length, 1, "re-run keeps the folder key, makes no new one");
+});
+
+test("a server without folder keys (404): the login key is used, with a one-line warning", async (t) => {
+  const s = sandbox(); t.after(s.cleanup);
+  signIn(s.env);
+  const r = await runInit({ dir: s.dir, home: s.home, env: s.env, runner: new FakeRunner(), fetchFn: ready().fn, database: "db1", noSdk: true });
+  assert.equal(r.key, "login");
+  assert.match(r.warnings.join("\n"), /can't make a key per folder yet/);
+  assert.match(read(path.join(s.dir, ".env.local")), /^HYDRADB_API_KEY=hdb_live_TESTKEY000/m);
+  // Later the server can: re-run swaps the login key for a folder key.
+  const ff = withKeys();
+  const r2 = await runInit({ dir: s.dir, home: s.home, env: s.env, runner: new FakeRunner(), fetchFn: ff.fn, database: "db1", noSdk: true, device: "mbp" });
+  assert.equal(r2.key, "project");
+  const env = read(path.join(s.dir, ".env.local"));
+  assert.ok(!env.includes(KEY) && env.includes(PROJECT_KEY));
+});
+
+test("403 and 429 from the key route stop init with plain words and write no env file", async (t) => {
+  for (const [status, code, re] of [
+    [403, "NOT_CLI_LOGIN", /login again|login` again/],
+    [403, "FORBIDDEN", /only writers and owners/],
+    [429, "TOO_MANY_KEYS", /too many folder keys/],
+  ] as const) {
+    const s = sandbox(); t.after(s.cleanup);
+    signIn(s.env);
+    const ff = withKeys(status, { error: { code, message: "no" } });
+    await assert.rejects(runInit({ dir: s.dir, home: s.home, env: s.env, runner: new FakeRunner(), fetchFn: ff.fn, database: "db1", noSdk: true }), re);
+    assert.ok(!fs.existsSync(path.join(s.dir, ".env.local")), code);
+  }
 });

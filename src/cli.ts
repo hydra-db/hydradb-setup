@@ -1,12 +1,12 @@
 /**
- * Entry point: `npx hydradb <login|init|doctor|status|mcp|logout>`.
+ * Entry point: `npx @hydradb/cli <login|init|doctor|status|mcp|logout>`.
  *
  * Output goes to stdout (human text, or JSON with --json). Progress and the
  * sign-in link go to stderr, so `--json` stdout stays parseable for agents.
  * No command ever prints an API key.
  */
 import path from "node:path";
-import { deleteLogin, homeDir, maskKey, readLogin, configFile, type Env } from "./config";
+import { baseUrl as resolveBase, deleteLogin, homeDir, keyIdOf, maskKey, readLogin, configFile, type Env } from "./config";
 import { display } from "./fsutil";
 import { login } from "./login";
 import { formatInit, InitError, runInit } from "./init";
@@ -16,13 +16,13 @@ import { resolveCreds } from "./creds";
 import { detectTooling, AGENT_IDS } from "./agents";
 import { readLink } from "./project";
 import { RealRunner, type Runner } from "./runner";
-import type { FetchFn } from "./api";
+import { HydraApi, type FetchFn } from "./api";
 
 export const VERSION = "0.1.0";
 
 type Flags = Record<string, string | boolean>;
 
-const BOOLEAN = new Set(["json", "yes", "help", "version", "force", "key-from-env", "no-sdk", "no-browser"]);
+const BOOLEAN = new Set(["json", "yes", "help", "version", "force", "key-from-env", "no-sdk", "no-browser", "revoke"]);
 const SHORT: Record<string, string> = { y: "yes", h: "help", v: "version" };
 
 export function parseArgs(argv: string[]): { cmd?: string; flags: Flags; rest: string[] } {
@@ -51,16 +51,19 @@ export function parseArgs(argv: string[]): { cmd?: string; flags: Flags; rest: s
 
 const HELP = `hydradb ${VERSION}: set up HydraDB in this project and in your coding agent
 
-Usage: npx -y hydradb@latest <command> [options]
+Usage: npx -y @hydradb/cli@latest <command> [options]
 
 Commands:
   login     Sign in through your browser; saves the CLI login to ~/.hydradb/config.json
-  init      Link this folder to a database, write the key to .env.local, install the SDK
-            and HydraDB for your agent (--agent ${AGENT_IDS.join("|")})
+  init      Link this folder to a database, create a key for this folder and write it to
+            .env.local, install the SDK and HydraDB for your agent
+            (--agent ${AGENT_IDS.join("|")})
   doctor    Check the key and database, and store then recall a first memory
   status    Show what's linked here and who is signed in
-  mcp       Start the HydraDB MCP server with this folder's key (used by agent configs)
-  logout    Remove the CLI login from this computer
+  mcp       Start the HydraDB MCP server with this folder's key (fallback for agents
+            that can't use the hosted server with browser sign-in)
+  logout    Remove the CLI login from this computer (--revoke also revokes the
+            folder keys it made, and the login key)
 
 Options:
   --agent <id>          init: which agent to set up
@@ -185,6 +188,7 @@ export async function run(argv: string[], io: Io): Promise<number> {
           key_from: c.from.apiKey,
           base_url: c.baseUrl,
           agents: tooling,
+          project_keys: (lg?.project_keys ?? []).map((k) => ({ api_key_id: k.api_key_id, label: k.label, folder: display(k.folder, home, dir), created_at: k.created_at })),
         };
         emit(
           [
@@ -193,6 +197,8 @@ export async function run(argv: string[], io: Io): Promise<number> {
             `Key: ${maskKey(c.apiKey)}${c.from.apiKey ? ` from ${c.from.apiKey}` : ""}`,
             `API: ${c.baseUrl}`,
             `Agent tooling found: ${tooling.length ? tooling.join(", ") : "none"}`,
+            `Folder keys made on this computer: ${obj.project_keys.length ? "" : "none"}`,
+            ...obj.project_keys.map((k) => `  - "${k.label}" (${k.folder})`),
           ].join("\n"),
           obj,
         );
@@ -201,12 +207,49 @@ export async function run(argv: string[], io: Io): Promise<number> {
       case "mcp":
         return await runMcp(dir, io.env, io.err);
       case "logout": {
+        const lg = readLogin(io.env);
+        if (!lg) {
+          emit("Not signed in.", { ok: true, removed: false, revoked: [] });
+          return 0;
+        }
+        const keys = lg.project_keys ?? [];
+        const lines: string[] = [];
+        const revoked: { api_key_id: string; label: string; ok: boolean; error?: string }[] = [];
+        let failed = false;
+        if (flags.revoke === true) {
+          const api = new HydraApi(resolveBase(io.env, str(flags["base-url"]) ?? lg.base_url), lg.api_key, io.fetchFn);
+          // Folder keys first: they can only be revoked with the login key.
+          for (const k of keys) {
+            const r = await api.revokeKey(k.api_key_id);
+            const ok = r.ok || r.error.status === 404;
+            revoked.push({ api_key_id: k.api_key_id, label: k.label, ok, error: r.ok ? undefined : r.error.explain });
+            lines.push(`${ok ? "✓" : "✗"} revoked "${k.label}"${ok ? "" : `: ${r.ok ? "" : r.error.explain}`}`);
+            if (!ok) failed = true;
+          }
+          const selfId = keyIdOf(lg.api_key);
+          if (selfId) {
+            const r = await api.revokeKey(selfId);
+            const ok = r.ok || r.error.status === 404;
+            revoked.push({ api_key_id: selfId, label: "HydraDB CLI login", ok, error: r.ok ? undefined : r.error.explain });
+            lines.push(`${ok ? "✓" : "✗"} revoked the login key${ok ? "" : `: ${r.ok ? "" : r.error.explain}`}`);
+            if (!ok) failed = true;
+          }
+        }
         const removed = deleteLogin(io.env);
-        emit(removed ? "Signed out on this computer. Revoke the key under API keys → MCP sessions in the dashboard to end it everywhere." : "Not signed in.", { ok: true, removed });
-        return 0;
+        lines.push("Signed out on this computer.");
+        if (flags.revoke !== true) {
+          if (keys.length) {
+            lines.push("", "These folder keys made on this computer still work:");
+            for (const k of keys) lines.push(`  - "${k.label}" (${display(k.folder, home, dir)})`);
+            lines.push(`Revoke them in the dashboard under API keys (they're labelled '<folder> on <computer>'), or sign in again and run \`npx -y @hydradb/cli@latest logout --revoke\`.`);
+          }
+          lines.push("The login key itself stays valid until you revoke it under API keys → MCP sessions (\"HydraDB CLI\").");
+        }
+        emit(lines.join("\n"), { ok: !failed, removed, revoked, project_keys: keys.map((k) => ({ api_key_id: k.api_key_id, label: k.label, folder: k.folder })) });
+        return failed ? 1 : 0;
       }
       default:
-        return fail(`unknown command "${cmd}". Run \`npx hydradb --help\`.`);
+        return fail(`unknown command "${cmd}". Run \`npx @hydradb/cli --help\`.`);
     }
   } catch (err) {
     const msg = err instanceof InitError ? err.message : (err as Error).message || String(err);

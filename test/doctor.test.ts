@@ -36,7 +36,7 @@ test("doctor: 401 says to log in again", async (t) => {
   const s = sandbox(); t.after(s.cleanup);
   const r = await runDoctor({ dir: s.dir, env: env(s), fetchFn: happy({ "GET /databases": () => ({ status: 401, body: { error: { code: "UNAUTHORIZED" } } }) }).fn });
   assert.equal(r.ok, false);
-  assert.match(r.checks[0]!.detail, /hydradb@latest login/);
+  assert.match(r.checks[0]!.detail, /@hydradb\/cli@latest login/);
 });
 
 for (const [code, words] of [["PLAN_LIMITED", /limited mode/], ["DAILY_READ_LIMIT", /today's searches/], ["DAILY_LIMIT", /daily limit/]] as const) {

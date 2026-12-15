@@ -1,5 +1,6 @@
 /**
- * `hydradb mcp`: the MCP launcher every agent config points at. It resolves
+ * `hydradb mcp`: the local MCP launcher, the fallback for agents that cannot
+ * use the hosted server (https://mcp.hydradb.com) with browser sign-in. It resolves
  * the key the same way `doctor` does and starts the published stdio server
  * `@hydradb/mcp` with it in the environment, so the key never sits in an
  * agent's config file. stdio is inherited; the exit code and signals pass
@@ -21,7 +22,7 @@ export async function runMcp(dir: string, env: Env, stderr: (s: string) => void)
     stderr(
       "hydradb mcp: no HydraDB API key found for this folder.\n" +
         "Looked in: HYDRADB_API_KEY, .env.local, .env, ~/.hydradb/config.json.\n" +
-        "Fix: run `npx -y hydradb@latest login` (or `init`) in your project folder.\n",
+        "Fix: run `npx -y @hydradb/cli@latest login` (or `init`) in your project folder.\n",
     );
     return 1;
   }
