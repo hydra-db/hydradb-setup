@@ -8,6 +8,7 @@
 import path from "node:path";
 import { deleteLogin, signInBase, homeDir, keyIdOf, maskKey, readLogin, configFile, signIns, writeLogin, type Env, type ProjectKeyRecord, type SignIn } from "./config";
 import { display } from "./fsutil";
+import { LoginPending } from "./device";
 import { login } from "./login";
 import { formatInit, InitError, runInit } from "./init";
 import { formatDoctor, runDoctor } from "./doctor";
@@ -19,7 +20,7 @@ import { runUnlink } from "./unlink";
 import { RealRunner, type Runner } from "./runner";
 import { HydraApi, type FetchFn } from "./api";
 
-export const VERSION = "0.1.0";
+export const VERSION = "0.1.2";
 
 type Flags = Record<string, string | boolean>;
 
@@ -50,12 +51,17 @@ export function parseArgs(argv: string[]): { cmd?: string; flags: Flags; rest: s
   return { cmd, flags, rest };
 }
 
+/** login: the user has not approved yet. Not 0, so `login && init` does not go on without a sign-in. */
+const EXIT_PENDING = 2;
+
 const HELP = `hydradb ${VERSION}: set up HydraDB in this project and in your coding agent
 
 Usage: npx -y @hydradb/setup@latest <command> [options]
 
 Commands:
-  login     Sign in through your browser; saves the CLI login to ~/.hydradb/config.json
+  login     Sign in through your browser; saves the CLI login to ~/.hydradb/config.json.
+            Without a browser here (cloud agent, SSH) it prints a link and a code to
+            approve on any device; run it again to finish (exit code 2 until approved)
   init      Link this folder to a database, create a key for this folder and write it to
             .env.local, install the SDK and HydraDB for your agent
             (--agent ${AGENT_IDS.join("|")})
@@ -79,7 +85,7 @@ Options:
   --dir <path>          init/doctor/status: project folder (default: current folder)
   --force               init: allow $HOME, replace existing values (and rotate this
                         folder's key); login: sign in again even if already signed in
-  --no-browser          login: only print the sign-in link
+  --no-browser          login: print a link and a code instead of opening a browser
   --timeout <seconds>   login: how long to wait for approval (default 300)
   --dashboard-url <u>   override https://dashboard.hydradb.com
   --base-url <u>        override https://api.hydradb.com
@@ -118,7 +124,7 @@ export async function run(argv: string[], io: Io): Promise<number> {
   }
   const dir = path.resolve(io.cwd, str(flags.dir) ?? ".");
   const home = homeDir(io.env);
-  const timeoutS = Number(str(flags.timeout) ?? 300);
+  const timeoutS = Number(str(flags.timeout));
   const doLogin = (force = false) =>
     login({
       force,
@@ -131,7 +137,8 @@ export async function run(argv: string[], io: Io): Promise<number> {
       workspaceId: str(flags.workspace),
       database: str(flags.database),
       noBrowser: flags["no-browser"] === true,
-      timeoutMs: (Number.isFinite(timeoutS) && timeoutS > 0 ? timeoutS : 300) * 1000,
+      interactive: io.isTTY && !json,
+      timeoutMs: Number.isFinite(timeoutS) && timeoutS > 0 ? timeoutS * 1000 : undefined,
     });
 
   try {
@@ -284,6 +291,13 @@ export async function run(argv: string[], io: Io): Promise<number> {
         return fail(`unknown command "${cmd}". Run \`npx @hydradb/setup --help\`.`);
     }
   } catch (err) {
+    if (err instanceof LoginPending) {
+      const { link, user_code, expires_at } = err.request;
+      const next = "Show the user the link and the code. Then run the same login command again: it waits for their approval and finishes the sign-in.";
+      if (json) io.out(JSON.stringify({ ok: false, pending: true, link, code: user_code, expires_at: new Date(expires_at).toISOString(), next }, null, 2) + "\n");
+      else io.err(`Not approved yet. ${next}\n`);
+      return EXIT_PENDING;
+    }
     const msg = err instanceof InitError ? err.message : (err as Error).message || String(err);
     return fail(msg);
   }

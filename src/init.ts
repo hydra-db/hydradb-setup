@@ -83,7 +83,7 @@ export async function runInit(o: InitOptions): Promise<InitResult> {
   } else {
     login = readLogin(o.env);
     if (!login && o.loginIfNeeded) login = await o.loginIfNeeded();
-    if (!login) throw new InitError("Not signed in. Run `npx -y @hydradb/setup@latest login` first (it opens your browser), then run init again.");
+    if (!login) throw new InitError("Not signed in. Run `npx -y @hydradb/setup@latest login` first (the user approves it in a browser), then run init again.");
     apiKey = login.api_key;
   }
 

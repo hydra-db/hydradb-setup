@@ -6,6 +6,9 @@
  * answers the code exchange with the usual token fields plus, once, a normal
  * workspace API key (`hydradb_api_key`) minted when the user approved. That
  * key is what this tool stores; the OAuth tokens themselves are not kept.
+ *
+ * Where no browser can open on this machine, a link and a code are used
+ * instead (device.ts). The tool decides which; the user is never asked.
  */
 import crypto from "node:crypto";
 import http from "node:http";
@@ -13,6 +16,8 @@ import os from "node:os";
 import type { AddressInfo } from "node:net";
 import { baseUrl, dashboardUrl, readLogin, sameOrigin, sanitizeDeviceName, saveNewLogin, type Env, type LoginConfig } from "./config";
 import { HydraApi, type FetchFn } from "./api";
+import { unreachable } from "./proxy";
+import { LoginPending, clearPending, readPending, savePending, startDevice, waitForDevice, type DeviceAnswer, type DeviceRequest, type DeviceTarget } from "./device";
 import type { Runner } from "./runner";
 
 export const CLIENT_ID = "hydradb-cli";
@@ -192,6 +197,22 @@ export async function openBrowser(url: string, runner: Runner, platform = proces
   return (await runner.run("xdg-open", [url])).code === 0;
 }
 
+/** How long to wait for an approval by default. */
+const WAIT_MS = 5 * 60_000;
+/** Under two minutes, where agents commonly kill a command. The next run goes on waiting. */
+const AGENT_WAIT_MS = 100_000;
+
+/**
+ * Whether a browser opened here would be on the user's own screen. Not over
+ * SSH, and not on a Linux machine without a display (a container, a cloud
+ * agent), where xdg-open may exist and even report success.
+ */
+export function hasLocalBrowser(env: Env, platform = process.platform): boolean {
+  if (env.SSH_CONNECTION || env.SSH_TTY || env.SSH_CLIENT) return false;
+  if (platform === "darwin" || platform === "win32") return true;
+  return Boolean(env.DISPLAY || env.WAYLAND_DISPLAY || env.WSL_DISTRO_NAME);
+}
+
 export type LoginOptions = {
   env: Env;
   fetchFn: FetchFn;
@@ -206,6 +227,10 @@ export type LoginOptions = {
   force?: boolean;
   timeoutMs?: number;
   startPort?: number;
+  /** A person at a terminal sees output as it is printed, so `login` can show the link and wait. */
+  interactive?: boolean;
+  /** Tests: don't really wait between polls. */
+  sleep?: (ms: number) => Promise<void>;
   /** Hook for tests: called with the authorize URL once the server listens. */
   onUrl?: (url: string) => void;
 };
@@ -227,45 +252,105 @@ export async function login(o: LoginOptions): Promise<LoginConfig> {
       return saved;
     }
   }
-  const { verifier, challenge } = pkcePair();
-  const state = crypto.randomBytes(16).toString("base64url");
-  const lb = await startLoopback({ state, timeoutMs: o.timeoutMs ?? 5 * 60_000, startPort: o.startPort });
-  const url = buildAuthorizeUrl({
-    dashboard,
-    redirectUri: lb.redirectUri,
-    challenge,
-    state,
-    resource,
-    deviceName: sanitizeDeviceName(os.hostname()),
-    workspaceId: o.workspaceId,
-    database: o.database,
-  });
-  let opened = false;
-  if (!o.noBrowser) opened = await openBrowser(url, o.runner).catch(() => false);
-  o.log(opened ? "Opened your browser to approve the HydraDB setup tool. If it didn't open, use this link:" : "Open this link in a browser to sign in to HydraDB:");
-  o.log(`  ${url}`);
-  o.log("Waiting for approval…");
-  o.onUrl?.(url);
-  let cb: CallbackResult;
-  try {
-    cb = await lb.result;
-  } finally {
+  const deviceName = sanitizeDeviceName(os.hostname());
+  const target: DeviceTarget = { dashboard, resource, workspaceId: o.workspaceId, database: o.database };
+  const save = (tok: TokenResponse): LoginConfig => {
+    const cfg: LoginConfig = {
+      version: 1,
+      api_key: tok.hydradb_api_key!,
+      api_key_source: "cli",
+      base_url: resource,
+      dashboard_url: dashboard,
+      workspace_id: tok.workspace_id,
+      workspace_name: tok.workspace_name,
+      database: tok.database ?? o.database,
+      email: tok.user_email,
+      created_at: new Date().toISOString(),
+    };
+    saveNewLogin(o.env, cfg, { dropKey: refusedKey });
+    clearPending(o.env);
+    return readLogin(o.env) ?? cfg;
+  };
+  /** Another `login` run here collected the key first: its saved sign-in is ours too. */
+  const fromOtherRun = async (): Promise<LoginConfig> => {
+    for (let i = 0; i < 10; i++) {
+      const now = readLogin(o.env);
+      if (now && now.api_key !== saved?.api_key && sameOrigin(now.base_url, resource)) return now;
+      await new Promise((resolve) => setTimeout(resolve, 200));
+    }
+    clearPending(o.env);
+    throw new Error("This sign-in was already used. Run login again for a new one.");
+  };
+  const showLink = (d: DeviceRequest) => {
+    o.log(`  Link: ${d.link}`);
+    o.log(`  Code: ${d.user_code}`);
+  };
+
+  const pending = readPending(o.env, target);
+  // Null on a dashboard without code sign-in: then only the browser flow is left.
+  const local = !o.noBrowser && hasLocalBrowser(o.env);
+  const device =
+    pending ??
+    (await startDevice(o.fetchFn, target, deviceName).catch(() => {
+      // A browser here may still get through (its own proxy settings).
+      if (local) return null;
+      throw new Error(unreachable([dashboard, resource], o.env));
+    }));
+
+  // The browser on this computer, which hands the approval straight back.
+  if (local || !device) {
+    const { verifier, challenge } = pkcePair();
+    const state = crypto.randomBytes(16).toString("base64url");
+    const lb = await startLoopback({ state, timeoutMs: o.timeoutMs ?? WAIT_MS, startPort: o.startPort });
+    const url = buildAuthorizeUrl({ ...target, redirectUri: lb.redirectUri, challenge, state, deviceName });
+    const opened = local && (await openBrowser(url, o.runner).catch(() => false));
+    if (opened || !device) {
+      if (opened) o.log("Opened your browser to approve the HydraDB setup tool.");
+      if (device) {
+        o.log("If no window appeared, open this link on any device and check that the page shows the same code:");
+        showLink(device);
+      } else {
+        o.log(opened ? "If it didn't open, use this link:" : "Open this link in a browser on this computer to sign in to HydraDB:");
+        o.log(`  ${url}`);
+      }
+      o.log("Waiting for approval…");
+      o.onUrl?.(url);
+      const stop = new AbortController();
+      const viaBrowser = lb.result.then((cb) => {
+        if ("error" in cb) throw new Error(`Sign-in was not approved: ${cb.description || cb.error}`);
+        return exchangeCode(o.fetchFn, { dashboard, code: cb.code, verifier, redirectUri: lb.redirectUri, resource });
+      });
+      const ways: Promise<TokenResponse>[] = [viaBrowser];
+      // Whichever is approved first. Without an answer by link, the browser's own timeout decides.
+      if (device) {
+        const answer = waitForDevice(o.fetchFn, device, { timeoutMs: o.timeoutMs ?? WAIT_MS, signal: stop.signal, sleep: o.sleep });
+        ways.push(answer.then((a) => ("token" in a ? a.token : new Promise<never>(() => undefined))));
+      }
+      try {
+        return save(await Promise.race(ways));
+      } finally {
+        stop.abort();
+        lb.close();
+      }
+    }
     lb.close();
   }
-  if ("error" in cb) throw new Error(`Sign-in was not approved: ${cb.description || cb.error}`);
-  const tok = await exchangeCode(o.fetchFn, { dashboard, code: cb.code, verifier, redirectUri: lb.redirectUri, resource });
-  const cfg: LoginConfig = {
-    version: 1,
-    api_key: tok.hydradb_api_key!,
-    api_key_source: "cli",
-    base_url: resource,
-    dashboard_url: dashboard,
-    workspace_id: tok.workspace_id,
-    workspace_name: tok.workspace_name,
-    database: tok.database ?? o.database,
-    email: tok.user_email,
-    created_at: new Date().toISOString(),
-  };
-  saveNewLogin(o.env, cfg, { dropKey: refusedKey });
-  return readLogin(o.env) ?? cfg;
+
+  // The browser is somewhere else (a cloud agent, SSH): link and code.
+  savePending(o.env, device);
+  o.log("To sign in to HydraDB, open this link on any device, check that the page shows the same code, and approve:");
+  showLink(device);
+  // An agent may not see these lines until the command ends, so its first run ends here.
+  if (!o.interactive && !pending) throw new LoginPending(device);
+  o.log("Waiting for approval…");
+  let answer: DeviceAnswer;
+  try {
+    answer = await waitForDevice(o.fetchFn, device, { timeoutMs: o.timeoutMs ?? (o.interactive ? WAIT_MS : AGENT_WAIT_MS), sleep: o.sleep });
+  } catch (err) {
+    clearPending(o.env);
+    throw err;
+  }
+  if ("token" in answer) return save(answer.token);
+  if ("used" in answer) return await fromOtherRun();
+  throw new LoginPending(device);
 }
