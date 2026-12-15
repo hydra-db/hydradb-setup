@@ -41,3 +41,9 @@ test("the onboarding prompt passes --key-from-env whenever it skipped login beca
   assert.doesNotMatch(step3, /in a cloud agent\)/, "not only for cloud agents");
   assert.match(step3, /--key-from-env.*whenever you skipped `login` in step 2/);
 });
+
+test("packing builds dist first, so a package made from a clean checkout can start", () => {
+  const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, "package.json"), "utf8"));
+  assert.match(pkg.scripts.prepack ?? "", /npm run build/);
+  assert.ok(pkg.files.includes("dist") && pkg.files.includes("bin"));
+});
