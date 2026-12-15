@@ -68,7 +68,7 @@ export async function runUnlink(o: { dir: string; env: Env; fetchFn: FetchFn; ba
       ok: false,
       outcome: "not-signed-in",
       env_file: found.name,
-      message: "Revoking this folder's key needs the CLI sign-in on this computer. Run `npx -y @hydradb/cli@latest login`, then unlink again, or revoke the key in the dashboard under API keys.",
+      message: "Revoking this folder's key needs the CLI sign-in on this computer. Run `npx -y @hydradb/setup@latest login`, then unlink again, or revoke the key in the dashboard under API keys.",
     };
   }
   const all = signIns(lg);
@@ -103,7 +103,7 @@ export async function runUnlink(o: { dir: string; env: Env; fetchFn: FetchFn; ba
       outcome: already ? "already-revoked" : "revoked",
       env_file: found.name,
       label,
-      message: `${already ? "This folder's key was already revoked" : `Revoked this folder's key${label ? ` "${label}"` : ""}`} and removed it from ${found.name}${also}. Run \`npx -y @hydradb/cli@latest init\` to give the folder a new one.`,
+      message: `${already ? "This folder's key was already revoked" : `Revoked this folder's key${label ? ` "${label}"` : ""}`} and removed it from ${found.name}${also}. Run \`npx -y @hydradb/setup@latest init\` to give the folder a new one.`,
     };
   }
   if (r.error.status === 404) {

@@ -1,6 +1,6 @@
-# @hydradb/cli (setup tool, command `hydradb`)
+# @hydradb/setup (setup tool, command `hydradb-setup`)
 
-`npx -y @hydradb/cli@latest <command>` sets up HydraDB in a project and in the user's coding agent. It is what the dashboard's "paste this into your agent" prompt runs. Node 18+, no runtime dependencies.
+`npx -y @hydradb/setup@latest <command>` sets up HydraDB in a project and in the user's coding agent. It is what the dashboard's "paste this into your agent" prompt runs. Node 18+, no runtime dependencies.
 
 ## Commands
 
@@ -18,11 +18,11 @@ Global: `--json` (machine output on stdout; progress on stderr), `-y/--yes`, `--
 
 `init` flags: `--agent <id>`, `--workspace`, `--database`, `--collection`, `--goal agent|knowledge|coding|explore` (`coding` skips the SDK), `--key-from-env` (cloud agents, or any shell where `HYDRADB_API_KEY` is already set: use that key, write no key anywhere), `--no-sdk`, `--dir`, `--force`.
 
-Without a login, an interactive `init` runs `login` first. With `-y` or `--json` and no terminal it stops and says to run `npx -y @hydradb/cli@latest login`, because an agent must show the user the sign-in link itself.
+Without a login, an interactive `init` runs `login` first. With `-y` or `--json` and no terminal it stops and says to run `npx -y @hydradb/setup@latest login`, because an agent must show the user the sign-in link itself.
 
 ## What each `--agent` writes
 
-Agents that support a remote MCP server with their own browser sign-in get only the hosted URL `https://mcp.hydradb.com`: no key, no env, no local process. The agent asks the user to approve HydraDB in the browser the first time. Agents that can't (Copilot CLI, and cloud sessions with `--key-from-env`) get the local launcher `{"command": "npx", "args": ["-y", "@hydradb/cli@0", "mcp"]}`, which reads the key at start-up. No agent config file ever holds a key. JSON files keep their other entries, indentation and line endings; a file that isn't valid JSON is reported and left alone. Notes in shared files sit between `<!-- hydradb:start -->` and `<!-- hydradb:end -->` and are replaced in place on re-run.
+Agents that support a remote MCP server with their own browser sign-in get only the hosted URL `https://mcp.hydradb.com`: no key, no env, no local process. The agent asks the user to approve HydraDB in the browser the first time. Agents that can't (Copilot CLI, and cloud sessions with `--key-from-env`) get the local launcher `{"command": "npx", "args": ["-y", "@hydradb/setup@0", "mcp"]}`, which reads the key at start-up. No agent config file ever holds a key. JSON files keep their other entries, indentation and line endings; a file that isn't valid JSON is reported and left alone. Notes in shared files sit between `<!-- hydradb:start -->` and `<!-- hydradb:end -->` and are replaced in place on re-run.
 
 | `--agent` | Writes / runs |
 |---|---|

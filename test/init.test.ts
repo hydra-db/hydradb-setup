@@ -28,7 +28,7 @@ test("init in the home folder fails before touching anything", async (t) => {
 
 test("not signed in and non-interactive: clear message naming the login command", async (t) => {
   const s = sandbox(); t.after(s.cleanup);
-  await assert.rejects(runInit({ dir: s.dir, home: s.home, env: s.env, runner: new FakeRunner(), fetchFn: ready().fn, database: "db1" }), /npx -y @hydradb\/cli@latest login/);
+  await assert.rejects(runInit({ dir: s.dir, home: s.home, env: s.env, runner: new FakeRunner(), fetchFn: ready().fn, database: "db1" }), /npx -y @hydradb\/setup@latest login/);
 });
 
 test("full init for cursor in a pnpm project: link, env, gitignore, SDK, tooling, setup-agent header", async (t) => {

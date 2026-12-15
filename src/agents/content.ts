@@ -4,7 +4,7 @@
 export const HOSTED_MCP_URL = "https://mcp.hydradb.com";
 
 /** Fallback for agents that cannot do remote MCP with OAuth: reads the key at start-up. */
-export const LAUNCHER = { command: "npx", args: ["-y", "@hydradb/cli@0", "mcp"] } as const;
+export const LAUNCHER = { command: "npx", args: ["-y", "@hydradb/setup@0", "mcp"] } as const;
 
 export const SKILL_MD = `---
 name: hydradb
@@ -29,7 +29,7 @@ HydraDB stores memories (preferences, decisions, facts) and knowledge (documents
 Full reference for agents: https://docs.hydradb.com/AGENTS.md
 
 ## When something fails
-Run \`npx -y @hydradb/cli@latest doctor\`. It checks the key, the database and a store-then-recall round trip, and explains 401/402/404 errors in plain words.
+Run \`npx -y @hydradb/setup@latest doctor\`. It checks the key, the database and a store-then-recall round trip, and explains 401/402/404 errors in plain words.
 `;
 
 export function projectNote(database: string): string {
@@ -37,7 +37,7 @@ export function projectNote(database: string): string {
 This project uses HydraDB (database \`${database}\`) for memory and retrieval.
 - Key: \`HYDRADB_API_KEY\` from the environment or \`.env.local\`. Never print, log or commit it.
 - Docs for agents: https://docs.hydradb.com/AGENTS.md
-- Check the setup: \`npx -y @hydradb/cli@latest doctor\``;
+- Check the setup: \`npx -y @hydradb/setup@latest doctor\``;
 }
 
 export function cursorRule(database: string): string {

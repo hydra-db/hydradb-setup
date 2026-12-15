@@ -1,7 +1,7 @@
 /**
  * Where things live, and the CLI login file (~/.hydradb/config.json).
  *
- * The login file holds the key minted when the user approved "HydraDB CLI" in
+ * The login file holds the key minted when the user approved "HydraDB setup" in
  * the browser. It is 0600 in a 0700 directory, written atomically. The
  * plugin, the MCP launcher and the SDK fallback all read it.
  */

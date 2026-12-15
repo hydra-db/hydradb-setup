@@ -2,7 +2,7 @@
  * `hydradb login`: OAuth 2.1 authorization code + PKCE (S256) against the
  * dashboard, with a one-shot callback server on 127.0.0.1 (RFC 8252).
  *
- * The dashboard's built-in "HydraDB CLI" client (client_id `hydradb-cli`)
+ * The dashboard's built-in "HydraDB setup" client (client_id `hydradb-cli`)
  * answers the code exchange with the usual token fields plus, once, a normal
  * workspace API key (`hydradb_api_key`) minted when the user approved. That
  * key is what this tool stores; the OAuth tokens themselves are not kept.
@@ -179,7 +179,7 @@ export async function exchangeCode(fetchFn: FetchFn, p: { dashboard: string; cod
     throw new Error(`Sign-in failed at the token step: ${json.error_description || json.error || `HTTP ${res.status}`}`);
   }
   if (!json.hydradb_api_key) {
-    throw new Error("Sign-in succeeded but the dashboard returned no API key. The dashboard may not support the HydraDB CLI yet.");
+    throw new Error("Sign-in succeeded but the dashboard returned no API key. The dashboard may not support the HydraDB setup tool yet.");
   }
   return json;
 }
@@ -242,7 +242,7 @@ export async function login(o: LoginOptions): Promise<LoginConfig> {
   });
   let opened = false;
   if (!o.noBrowser) opened = await openBrowser(url, o.runner).catch(() => false);
-  o.log(opened ? "Opened your browser to approve the HydraDB CLI. If it didn't open, use this link:" : "Open this link in a browser to sign in to HydraDB:");
+  o.log(opened ? "Opened your browser to approve the HydraDB setup tool. If it didn't open, use this link:" : "Open this link in a browser to sign in to HydraDB:");
   o.log(`  ${url}`);
   o.log("Waiting for approval…");
   o.onUrl?.(url);

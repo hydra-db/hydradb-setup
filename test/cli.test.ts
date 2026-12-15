@@ -35,7 +35,7 @@ test("init --json without a login fails with ok:false and the login command", as
   const s = sandbox(); t.after(s.cleanup);
   const h = io(s);
   assert.equal(await run(["init", "--json", "--database", "db1"], h.io), 1);
-  assert.match(JSON.parse(h.out.join("")).error, /@hydradb\/cli@latest login/);
+  assert.match(JSON.parse(h.out.join("")).error, /@hydradb\/setup@latest login/);
 });
 
 test("status masks the key; logout removes the login", async (t) => {
