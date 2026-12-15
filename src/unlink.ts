@@ -15,10 +15,11 @@
  *   - revoked → remove the line, forget the record.
  * The key is never printed.
  */
+import fs from "node:fs";
 import path from "node:path";
 import { HydraApi, type FetchFn } from "./api";
 import { apiBase, forgetProjectKey, keyIdOf, readLogin, signIns, type Env } from "./config";
-import { readText } from "./fsutil";
+import { readText, writeAtomic } from "./fsutil";
 import { parseDotenv, removeEnvVar } from "./project";
 
 export type UnlinkResult = {
@@ -31,6 +32,29 @@ export type UnlinkResult = {
 };
 
 const ENV_FILES = [".env.local", ".env"] as const;
+const PLUGIN_FILE = ".hydradb-plugin.local.json";
+
+/**
+ * `init` also gives the Claude Code plugin's hooks the folder's key in
+ * .hydradb-plugin.local.json. Take that key out too (only when it is the same
+ * key); the file goes when nothing else is in it. Returns " and …" for the message.
+ */
+function removePluginKey(dir: string, key: string): string {
+  const file = path.join(dir, PLUGIN_FILE);
+  const text = readText(file);
+  if (!text) return "";
+  let obj: Record<string, unknown>;
+  try {
+    obj = JSON.parse(text) as Record<string, unknown>;
+  } catch {
+    return "";
+  }
+  if (!obj || typeof obj !== "object" || obj.apiKey !== key) return "";
+  delete obj.apiKey;
+  if (Object.keys(obj).every((k) => k === "tenantId")) fs.unlinkSync(file);
+  else writeAtomic(file, JSON.stringify(obj, null, 2) + "\n");
+  return ` and ${PLUGIN_FILE}`;
+}
 
 export async function runUnlink(o: { dir: string; env: Env; fetchFn: FetchFn; baseFlag?: string }): Promise<UnlinkResult> {
   const found = ENV_FILES.map((name) => ({ name, key: parseDotenv(readText(path.join(o.dir, name)) ?? "").HYDRADB_API_KEY?.trim() })).find((f) => f.key);
@@ -50,11 +74,12 @@ export async function runUnlink(o: { dir: string; env: Env; fetchFn: FetchFn; ba
   const all = signIns(lg);
   if (all.some((si) => si.api_key === found.key)) {
     removeEnvVar(file, "HYDRADB_API_KEY");
+    const also = removePluginKey(o.dir, found.key);
     return {
       ok: true,
       outcome: "login-key-removed",
       env_file: found.name,
-      message: `Removed HYDRADB_API_KEY from ${found.name}. It was this computer's sign-in key, not a folder key, so it was not revoked (that would sign the computer out). Use \`logout --revoke\` for that.`,
+      message: `Removed HYDRADB_API_KEY from ${found.name}${also}. It was this computer's sign-in key, not a folder key, so it was not revoked (that would sign the computer out). Use \`logout --revoke\` for that.`,
     };
   }
   const id = keyIdOf(found.key);
@@ -70,6 +95,7 @@ export async function runUnlink(o: { dir: string; env: Env; fetchFn: FetchFn; ba
   const r = await api.revokeKey(id);
   if (r.ok || (r.error.status === 404 && record)) {
     removeEnvVar(file, "HYDRADB_API_KEY");
+    const also = removePluginKey(o.dir, found.key);
     forgetProjectKey(o.env, id);
     const already = !r.ok;
     return {
@@ -77,7 +103,7 @@ export async function runUnlink(o: { dir: string; env: Env; fetchFn: FetchFn; ba
       outcome: already ? "already-revoked" : "revoked",
       env_file: found.name,
       label,
-      message: `${already ? "This folder's key was already revoked" : `Revoked this folder's key${label ? ` "${label}"` : ""}`} and removed it from ${found.name}. Run \`npx -y @hydradb/cli@latest init\` to give the folder a new one.`,
+      message: `${already ? "This folder's key was already revoked" : `Revoked this folder's key${label ? ` "${label}"` : ""}`} and removed it from ${found.name}${also}. Run \`npx -y @hydradb/cli@latest init\` to give the folder a new one.`,
     };
   }
   if (r.error.status === 404) {

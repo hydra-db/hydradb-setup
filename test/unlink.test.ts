@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import fs from "node:fs";
 import path from "node:path";
 import { run } from "../src/cli";
 import { readLogin, writeLogin } from "../src/config";
@@ -112,4 +113,31 @@ test("unlink through the CLI: exit codes and --json, key never printed", async (
   const obj = JSON.parse(out.join(""));
   assert.equal(obj.outcome, "revoked");
   assert.ok(!out.join("").includes(FOLDER_KEY) && !err.join("").includes(FOLDER_KEY));
+});
+
+test("unlink also takes the key out of the Claude plugin's .hydradb-plugin.local.json", async (t) => {
+  const plugin = (s: { dir: string }) => path.join(s.dir, ".hydradb-plugin.local.json");
+  // The sign-in key (init's fallback): the file only held it, so it goes.
+  const a = sandbox(); t.after(a.cleanup);
+  signIn(a);
+  envFile(a, KEY);
+  write(plugin(a), JSON.stringify({ apiKey: KEY, tenantId: "db1" }));
+  const ra = await runUnlink({ dir: a.dir, env: a.env, fetchFn: fakeFetch({}).fn });
+  assert.equal(ra.outcome, "login-key-removed");
+  assert.ok(!fs.existsSync(plugin(a)));
+  assert.match(ra.message, /\.hydradb-plugin\.local\.json/);
+  // A revoked folder key: other settings in the file stay.
+  const b = sandbox(); t.after(b.cleanup);
+  signIn(b);
+  envFile(b);
+  write(plugin(b), JSON.stringify({ apiKey: FOLDER_KEY, tenantId: "db1", debug: true }));
+  await runUnlink({ dir: b.dir, env: b.env, fetchFn: fakeFetch({ "DELETE /cli/keys/hdb_live_FOLDER111": () => ({ status: 200, body: {} }) }).fn });
+  assert.deepEqual(JSON.parse(read(plugin(b))), { tenantId: "db1", debug: true });
+  // A different key in the plugin file is not touched.
+  const c = sandbox(); t.after(c.cleanup);
+  signIn(c);
+  envFile(c);
+  write(plugin(c), JSON.stringify({ apiKey: "hdb_live_ELSE.x" }));
+  await runUnlink({ dir: c.dir, env: c.env, fetchFn: fakeFetch({ "DELETE /cli/keys/hdb_live_FOLDER111": () => ({ status: 200, body: {} }) }).fn });
+  assert.deepEqual(JSON.parse(read(plugin(c))), { apiKey: "hdb_live_ELSE.x" });
 });
