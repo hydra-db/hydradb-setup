@@ -207,12 +207,14 @@ test("a server without temporary databases: no question, the sign-in as before",
 });
 
 test("asked for one that can't be had: says why, how to go on with an account, and saves nothing", async (t) => {
+  const until = { resets_at: "2026-12-17T12:05:00Z", sign_up_url: "https://dashboard.hydradb.com/sign-up" };
   for (const [reply, why, maybe] of [
     [refusal(404, "TEMPORARY_DATABASES_OFF"), /doesn't offer them/, false],
     [refusal(404, "NOT_FOUND"), /doesn't offer them/, false],
     [refusal(429, "TEMPORARY_DATABASES_FULL", { limit: "day" }), /none are left for now/, false],
-    [refusal(429, "TEMPORARY_DATABASES_FULL", { limit: "device" }), /this computer has made today's share/, false],
-    [refusal(429, "TEMPORARY_DATABASES_FULL", { limit: "network" }), /this network has made today's share/, false],
+    [refusal(429, "TEMPORARY_DATABASES_FULL", { limit: "device", ...until }), /this computer has made all it can today\. The next one can be made on .*December.*\. To go on now, sign up for a free account \(https:\/\/dashboard\.hydradb\.com\/sign-up\)/, false],
+    [refusal(429, "TEMPORARY_DATABASES_FULL", { limit: "network_hour", ...until }), /your network \(everyone who shares your IP address\) has made all it can in one hour\. The next one can be made on .*December/, false],
+    [refusal(429, "TEMPORARY_DATABASES_FULL", { limit: "network_day", ...until }), /has made all it can in 24 hours\. The next one/, false],
     [refusal(429, "RATE_LIMITED"), /too many requests/, false],
     [refusal(503, "SERVICE_UNAVAILABLE"), /couldn't make one/, false],
     [{ status: 502, body: "bad gateway" }, /didn't confirm/, true],

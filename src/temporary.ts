@@ -171,11 +171,21 @@ export async function temporaryOffered(api: HydraApi): Promise<boolean> {
   return !r.ok && r.error.status === 400;
 }
 
-/** Why a create failed, in words for the person. `sure`: the server said no database was made. */
-export function explainCreateFailure(e: ApiError): { why: string; sure: boolean } {
+/**
+ * Why a create failed, in words for the person, and when that ends if the server
+ * said so. `sure`: it said no database was made. `signUp`: where to sign up
+ * instead of waiting.
+ */
+export function explainCreateFailure(e: ApiError): { why: string; sure: boolean; signUp?: string } {
   if (e.code === "TEMPORARY_DATABASES_FULL") {
-    const own = e.details?.limit === "device" ? "computer" : e.details?.limit === "network" ? "network" : undefined;
-    return { why: own ? `this ${own} has made today's share` : "none are left for now", sure: true };
+    const d = e.details ?? {};
+    const why =
+      d.limit === "device" ? "this computer has made all it can today"
+      : d.limit === "network_hour" ? "your network (everyone who shares your IP address) has made all it can in one hour"
+      : d.limit === "network_day" ? "your network (everyone who shares your IP address) has made all it can in 24 hours"
+      : "none are left for now";
+    const when = formatDeadline(typeof d.resets_at === "string" ? d.resets_at : undefined);
+    return { why: when ? `${why}. The next one can be made on ${when}` : why, sure: true, signUp: typeof d.sign_up_url === "string" ? d.sign_up_url : undefined };
   }
   if (e.status === 429) return { why: "too many requests just now", sure: true };
   if (e.code === "SERVICE_UNAVAILABLE") return { why: "HydraDB couldn't make one", sure: true };
