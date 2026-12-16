@@ -58,6 +58,7 @@ After setup, `init` makes one authenticated read (`GET /databases/status`) with 
 
 - The key is never printed: output shows `hdb_…last4` at most, and `--json` output holds no key.
 - `~/.hydradb/config.json` and the env file are written 0600 through a temp file and rename.
+- `~/.hydradb/device` holds a random id for this computer, made the first time it asks for a temporary database. It is sent only with that request, to count how many a computer makes in a day. It is not made from the MAC address or anything else about the computer.
 - Agent configs hold only the hosted URL (sign-in happens in the agent, in the browser) or the launcher (the key is read at start-up).
 - One login per computer, one key per folder: revoking one folder's key (dashboard → API keys) leaves the others working.
 - `.env.local`/`.env` and `.hydradb-plugin.local.json` are added to `.gitignore`. `.hydradb` holds no secret and is meant to be committed.

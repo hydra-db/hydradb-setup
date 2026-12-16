@@ -6,7 +6,7 @@
 import path from "node:path";
 import fs from "node:fs";
 import os from "node:os";
-import { apiBase, forgetProjectKey, sameOrigin, signInBase, keyIdOf, readLogin, recordProjectKey, signIns, sanitizeDeviceName, type Env, type LoginConfig } from "./config";
+import { apiBase, deviceId, forgetProjectKey, sameOrigin, signInBase, keyIdOf, readLogin, recordProjectKey, signIns, sanitizeDeviceName, type Env, type LoginConfig } from "./config";
 import { display, type Change } from "./fsutil";
 import { HydraApi, type FetchFn } from "./api";
 import { applyPlan, isAgentId, plan, type AgentId } from "./agents";
@@ -314,7 +314,7 @@ async function initOnce(o: InitOptions): Promise<InitResult> {
     } catch (err) {
       throw new InitError(`A temporary database's key and link couldn't be saved here, so none was made: ${(err as Error).message}`);
     }
-    const r = await new HydraApi(base, "", o.fetchFn).createTemporary({ agent: agent ?? "other", database });
+    const r = await new HydraApi(base, "", o.fetchFn).createTemporary({ agent: agent ?? "other", database }, deviceId(o.env));
     if (!r.ok && r.error.status === 400) throw new InitError(`No temporary database was made: ${r.error.message}`);
     const d = r.ok ? r.data : undefined;
     if (!d?.api_key || !d.database) {

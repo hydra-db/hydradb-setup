@@ -5,6 +5,7 @@
  * the browser. It is 0600 in a 0700 directory, written atomically. The
  * plugin, the MCP launcher and the SDK fallback all read it.
  */
+import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -58,6 +59,30 @@ export function configDir(env: Env): string {
 
 export function configFile(env: Env): string {
   return path.join(configDir(env), "config.json");
+}
+
+/**
+ * This computer's id for the daily limit on temporary databases: random, made
+ * once, kept in ~/.hydradb. Not the MAC address or the machine id: cloud agents
+ * started from one image share those, and would use up each other's limit.
+ * Undefined when it can't be kept: an id that changes each time means nothing.
+ */
+export function deviceId(env: Env): string | undefined {
+  const file = path.join(configDir(env), "device");
+  const read = () => {
+    const id = readText(file)?.trim();
+    return id && /^[A-Za-z0-9_-]{16,128}$/.test(id) ? id : undefined;
+  };
+  try {
+    const kept = read();
+    if (kept) return kept;
+    fs.mkdirSync(configDir(env), { recursive: true, mode: 0o700 });
+    writeAtomic(file, `${crypto.randomBytes(16).toString("hex")}\n`, 0o600);
+    // Two first runs at once: both go on with the id that stayed.
+    return read();
+  } catch {
+    return undefined;
+  }
 }
 
 export function dashboardUrl(env: Env, flag?: string): string {

@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { run } from "../src/cli";
-import { writeLogin } from "../src/config";
+import { deviceId, writeLogin } from "../src/config";
 import { resolveCreds } from "../src/creds";
 import { FakeRunner, RealRunner, type Runner } from "../src/runner";
 import { explainError } from "../src/api";
@@ -149,6 +149,24 @@ test("a person at their own terminal isn't told to show the link to a user", asy
   assert.doesNotMatch(r.out, /your user/);
 });
 
+test("a computer names itself when it asks for one, always the same way, and nowhere else", async (t) => {
+  const s = sandbox(); t.after(s.cleanup);
+  const ff = server();
+  const other = path.join(s.home, "other-app");
+  fs.mkdirSync(other);
+  await cli(s, [...start, "--temporary"], ff.fn);
+  await cli({ ...s, dir: other }, [...start, "--temporary"], ff.fn);
+  const sent = ff.calls.filter((c) => c.method === "POST" && c.url.pathname === "/temporary-databases").map((c) => c.headers["X-HydraDB-Device"]);
+  assert.equal(sent.length, 2);
+  assert.match(sent[0]!, /^[0-9a-f]{32}$/);
+  assert.equal(sent[1], sent[0]);
+  assert.ok(ff.calls.filter((c) => c.url.pathname !== "/temporary-databases").every((c) => !c.headers["X-HydraDB-Device"]));
+  const file = path.join(s.env.HYDRADB_CONFIG_DIR!, "device");
+  if (process.platform !== "win32") assert.equal(fs.statSync(file).mode & 0o777, 0o600);
+  fs.writeFileSync(file, "not an id\n");
+  assert.match(deviceId(s.env)!, /^[0-9a-f]{32}$/, "a damaged file is replaced");
+});
+
 test("every agent id gets a setup that needs no account", async (t) => {
   for (const agent of ["claude-code", "codex", "cursor", "vscode", "copilot-cli", "copilot-agent", "windsurf", "gemini", "openclaw", "generic"]) {
     const s = sandbox(); t.after(s.cleanup);
@@ -193,6 +211,7 @@ test("asked for one that can't be had: says why, how to go on with an account, a
     [refusal(404, "TEMPORARY_DATABASES_OFF"), /doesn't offer them/, false],
     [refusal(404, "NOT_FOUND"), /doesn't offer them/, false],
     [refusal(429, "TEMPORARY_DATABASES_FULL", { limit: "day" }), /none are left for now/, false],
+    [refusal(429, "TEMPORARY_DATABASES_FULL", { limit: "device" }), /this computer has made today's share/, false],
     [refusal(429, "TEMPORARY_DATABASES_FULL", { limit: "network" }), /this network has made today's share/, false],
     [refusal(429, "RATE_LIMITED"), /too many requests/, false],
     [refusal(503, "SERVICE_UNAVAILABLE"), /couldn't make one/, false],

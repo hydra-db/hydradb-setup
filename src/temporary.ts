@@ -173,8 +173,11 @@ export async function temporaryOffered(api: HydraApi): Promise<boolean> {
 
 /** Why a create failed, in words for the person. `sure`: the server said no database was made. */
 export function explainCreateFailure(e: ApiError): { why: string; sure: boolean } {
-  if (e.code === "TEMPORARY_DATABASES_FULL") return { why: e.details?.limit === "network" ? "this network has made today's share" : "none are left for now", sure: true };
-  if (e.status === 429) return { why: "too many requests from this network", sure: true };
+  if (e.code === "TEMPORARY_DATABASES_FULL") {
+    const own = e.details?.limit === "device" ? "computer" : e.details?.limit === "network" ? "network" : undefined;
+    return { why: own ? `this ${own} has made today's share` : "none are left for now", sure: true };
+  }
+  if (e.status === 429) return { why: "too many requests just now", sure: true };
   if (e.code === "SERVICE_UNAVAILABLE") return { why: "HydraDB couldn't make one", sure: true };
   if (e.status === 404 || e.status === 403) return { why: "this server doesn't offer them", sure: true };
   return { why: "HydraDB didn't confirm that one was made", sure: false };

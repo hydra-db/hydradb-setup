@@ -52,11 +52,11 @@ export class HydraApi {
     };
   }
 
-  async request<T>(method: string, path: string, opts: { query?: Record<string, string>; json?: unknown; form?: Record<string, string> } = {}): Promise<ApiResult<T>> {
+  async request<T>(method: string, path: string, opts: { query?: Record<string, string>; json?: unknown; form?: Record<string, string>; headers?: Record<string, string> } = {}): Promise<ApiResult<T>> {
     const url = new URL(this.baseUrl + path);
     for (const [k, v] of Object.entries(opts.query ?? {})) url.searchParams.set(k, v);
     let body: BodyInit | undefined;
-    const headers = this.headers();
+    const headers = this.headers(opts.headers);
     if (opts.json !== undefined) {
       body = JSON.stringify(opts.json);
       headers["Content-Type"] = "application/json";
@@ -99,8 +99,8 @@ export class HydraApi {
   }
 
   /** Never repeated by itself: a create whose answer was lost may have been done. */
-  createTemporary(body: { agent?: string; database?: string }) {
-    return this.request<CreatedTemporary>("POST", "/temporary-databases", { json: body });
+  createTemporary(body: { agent?: string; database?: string }, device?: string) {
+    return this.request<CreatedTemporary>("POST", "/temporary-databases", { json: body, headers: device ? { "X-HydraDB-Device": device } : undefined });
   }
 
   currentTemporary() {
