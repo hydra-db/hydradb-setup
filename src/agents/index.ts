@@ -68,10 +68,10 @@ export type InstallContext = {
   /** Cloud agent: the key is already in the environment; nothing local to the user's machine. */
   keyFromEnv: boolean;
   /**
-   * The folder's key is a temporary database's. The hosted MCP server signs in
+   * The folder's key is a claimable database's. The hosted MCP server signs in
    * to an account, so such a folder gets the launcher, which uses its key.
    */
-  temporary?: "live" | "claimed";
+  claimable?: "live" | "claimed";
   runner: Runner;
 };
 
@@ -99,12 +99,12 @@ export type Plan = {
 
 const HOSTED_JSON_SNIPPET = JSON.stringify({ mcpServers: { hydradb: { url: HOSTED_MCP_URL } } }, null, 2);
 /**
- * What a temporary database's folder adds to its own .codex/config.toml. Codex
+ * What a claimable database's folder adds to its own .codex/config.toml. Codex
  * merges that file with ~/.codex/config.toml and refuses to start when one
  * server has both a url and a command, so the launcher has its own name, and
  * the hosted server, which works on a signed-in account, is switched off here.
  */
-const CODEX_LAUNCHER = { header: "[mcp_servers.hydradb-temporary]", body: `command = "${LAUNCHER.command}"\nargs = ${JSON.stringify(LAUNCHER.args)}` };
+const CODEX_LAUNCHER = { header: "[mcp_servers.hydradb-claimable]", body: `command = "${LAUNCHER.command}"\nargs = ${JSON.stringify(LAUNCHER.args)}` };
 const CODEX_HOSTED_OFF = { header: "[mcp_servers.hydradb]", body: `# Works on a signed-in account, not on this folder's database.\nurl = "${HOSTED_MCP_URL}"\nenabled = false` };
 const LAUNCHER_JSON_SNIPPET = JSON.stringify({ mcpServers: { hydradb: { ...LAUNCHER } } }, null, 2);
 const APPROVE = "The first time your agent uses HydraDB it opens your browser to approve it (no key to copy).";
@@ -127,18 +127,18 @@ export function plan(agent: AgentId, ctx: InstallContext): Plan {
   const p = (...parts: string[]) => path.join(ctx.dir, ...parts);
   const h = (...parts: string[]) => path.join(ctx.home, ...parts);
   const other =
-    agent === "codex" && ctx.temporary
-      ? "MCP tools: use the `hydradb-temporary` server. A server named `hydradb` works on a signed-in account, not on this database."
-      : agent === "windsurf" && ctx.temporary === "live"
+    agent === "codex" && ctx.claimable
+      ? "MCP tools: use the `hydradb-claimable` server. A server named `hydradb` works on a signed-in account, not on this database."
+      : agent === "windsurf" && ctx.claimable === "live"
         ? "Don't use a `hydradb` MCP server here: it works on a signed-in account, not on this database."
         : "";
-  const note = projectNote(ctx.database, ctx.temporary === "live", other);
-  /** The hosted server, or the launcher in a temporary database's folder. */
+  const note = projectNote(ctx.database, ctx.claimable === "live", other);
+  /** The hosted server, or the launcher in a claimable database's folder. */
   const mcp = (file: string, container: string, hostedNote: string, hosted: Record<string, unknown>, local: Record<string, unknown>): Step => ({
     kind: "json",
     file,
-    note: ctx.temporary ? LAUNCHER_NOTE : hostedNote,
-    edit: setServer(container, ctx.temporary ? local : hosted),
+    note: ctx.claimable ? LAUNCHER_NOTE : hostedNote,
+    edit: setServer(container, ctx.claimable ? local : hosted),
   });
   const skill = (file: string): Step => ({ kind: "file", file, note: "HydraDB skill", content: SKILL_MD });
 
@@ -187,11 +187,11 @@ export function plan(agent: AgentId, ctx: InstallContext): Plan {
       }
       return {
         agent,
-        tooling: ctx.keyFromEnv ? "Claude Code: MCP server and CLAUDE.md note in the repository" : `Claude Code: ${ctx.temporary ? "" : "hosted "}MCP server, plugin skills and hooks`,
+        tooling: ctx.keyFromEnv ? "Claude Code: MCP server and CLAUDE.md note in the repository" : `Claude Code: ${ctx.claimable ? "" : "hosted "}MCP server, plugin skills and hooks`,
         steps,
         gitignore: ctx.keyFromEnv ? [] : [".hydradb-plugin.local.json"],
-        restart: ctx.keyFromEnv ? "Commit .mcp.json and CLAUDE.md so every cloud session gets them" : ctx.temporary ? "Restart Claude Code and allow the hydradb MCP server when it asks" : "Restart Claude Code, then run /mcp, pick hydradb and choose Authenticate (or run `claude mcp login hydradb`)",
-        nextSteps: ctx.keyFromEnv || ctx.temporary ? [] : [APPROVE],
+        restart: ctx.keyFromEnv ? "Commit .mcp.json and CLAUDE.md so every cloud session gets them" : ctx.claimable ? "Restart Claude Code and allow the hydradb MCP server when it asks" : "Restart Claude Code, then run /mcp, pick hydradb and choose Authenticate (or run `claude mcp login hydradb`)",
+        nextSteps: ctx.keyFromEnv || ctx.claimable ? [] : [APPROVE],
       };
     }
     case "codex": {
@@ -201,13 +201,13 @@ export function plan(agent: AgentId, ctx: InstallContext): Plan {
         const local = p(".codex", "config.toml");
         // A "hydradb" the person made themselves, with a command: a url here would break it.
         const ownServer = /^\s*command\s*=/m.test(tomlTable(readText(toml) ?? "", "[mcp_servers.hydradb]")?.body ?? "");
-        const servers: Step[] = ctx.temporary
+        const servers: Step[] = ctx.claimable
           ? [
-              { kind: "toml-table", file: local, note: "added [mcp_servers.hydradb-temporary] (launcher; no key in it)", ...CODEX_LAUNCHER },
+              { kind: "toml-table", file: local, note: "added [mcp_servers.hydradb-claimable] (launcher; no key in it)", ...CODEX_LAUNCHER },
               ...(ownServer ? [] : [{ kind: "toml-table", file: local, note: "switched the account's MCP server hydradb off in this folder", ...CODEX_HOSTED_OFF } as const]),
             ]
           : [
-              { kind: "toml-remove", file: local, note: "removed [mcp_servers.hydradb-temporary]", ...CODEX_LAUNCHER },
+              { kind: "toml-remove", file: local, note: "removed [mcp_servers.hydradb-claimable]", ...CODEX_LAUNCHER },
               { kind: "toml-remove", file: local, note: "the MCP server hydradb is on again in this folder", ...CODEX_HOSTED_OFF },
               {
                 kind: "command",
@@ -225,11 +225,11 @@ export function plan(agent: AgentId, ctx: InstallContext): Plan {
       }
       return {
         agent,
-        tooling: ctx.keyFromEnv ? "AGENTS.md note and SDK in the repository" : `Codex: ${ctx.temporary ? "" : "hosted "}MCP server, HydraDB skill and AGENTS.md note`,
+        tooling: ctx.keyFromEnv ? "AGENTS.md note and SDK in the repository" : `Codex: ${ctx.claimable ? "" : "hosted "}MCP server, HydraDB skill and AGENTS.md note`,
         steps,
         gitignore: [],
-        restart: ctx.keyFromEnv ? "Commit AGENTS.md; Codex cloud tasks have no HydraDB MCP tools yet" : ctx.temporary ? "Start a new Codex session in this folder and trust the project, so it loads .codex/config.toml" : "Run `codex mcp login hydradb` once (it opens your browser to approve HydraDB), then start a new Codex session",
-        nextSteps: ctx.keyFromEnv || ctx.temporary ? [] : ["Run `codex mcp login hydradb` in a terminal to approve HydraDB in your browser."],
+        restart: ctx.keyFromEnv ? "Commit AGENTS.md; Codex cloud tasks have no HydraDB MCP tools yet" : ctx.claimable ? "Start a new Codex session in this folder and trust the project, so it loads .codex/config.toml" : "Run `codex mcp login hydradb` once (it opens your browser to approve HydraDB), then start a new Codex session",
+        nextSteps: ctx.keyFromEnv || ctx.claimable ? [] : ["Run `codex mcp login hydradb` in a terminal to approve HydraDB in your browser."],
       };
     }
     case "cursor": {
@@ -239,28 +239,28 @@ export function plan(agent: AgentId, ctx: InstallContext): Plan {
       }
       return {
         agent,
-        tooling: ctx.keyFromEnv ? "HydraDB rule and SDK in the repository" : `Cursor: ${ctx.temporary ? "" : "hosted "}MCP server and a HydraDB rule`,
+        tooling: ctx.keyFromEnv ? "HydraDB rule and SDK in the repository" : `Cursor: ${ctx.claimable ? "" : "hosted "}MCP server and a HydraDB rule`,
         steps,
         gitignore: [],
         restart: ctx.keyFromEnv
           ? "Add https://mcp.hydradb.com from the cloud agent's MCP menu for memory tools"
-          : ctx.temporary
+          : ctx.claimable
             ? "Open Cursor Settings → MCP and switch hydradb on"
             : "Open Cursor Settings → MCP, switch hydradb on and click Connect to approve HydraDB in your browser",
-        nextSteps: ctx.keyFromEnv || ctx.temporary ? [] : [APPROVE],
+        nextSteps: ctx.keyFromEnv || ctx.claimable ? [] : [APPROVE],
       };
     }
     case "vscode":
       return {
         agent,
-        tooling: `VS Code: ${ctx.temporary ? "" : "hosted "}MCP server and Copilot instructions`,
+        tooling: `VS Code: ${ctx.claimable ? "" : "hosted "}MCP server and Copilot instructions`,
         steps: [
           mcp(p(".vscode", "mcp.json"), "servers", 'hosted MCP server "hydradb" (URL only, approve in the browser; safe to commit)', { type: "http", url: HOSTED_MCP_URL }, { type: "stdio", ...inWorkspace() }),
           { kind: "file", file: p(".github", "instructions", "hydradb.instructions.md"), note: "Copilot instructions", content: copilotInstructions(note) },
         ],
         gitignore: [],
-        restart: `In VS Code, open the Chat view in Agent mode and start the hydradb server${ctx.temporary ? "" : ", then approve HydraDB in the browser when asked"}`,
-        nextSteps: ctx.temporary ? [] : [APPROVE],
+        restart: `In VS Code, open the Chat view in Agent mode and start the hydradb server${ctx.claimable ? "" : ", then approve HydraDB in the browser when asked"}`,
+        nextSteps: ctx.claimable ? [] : [APPROVE],
       };
     case "copilot-cli":
       return {
@@ -289,7 +289,7 @@ export function plan(agent: AgentId, ctx: InstallContext): Plan {
       };
     case "windsurf": {
       // Its MCP settings are for the whole computer, so there is no place for one folder's launcher.
-      const unclaimed = ctx.temporary === "live";
+      const unclaimed = ctx.claimable === "live";
       return {
         agent,
         tooling: unclaimed ? "Windsurf: HydraDB rule" : "Windsurf: hosted MCP server and a HydraDB rule",
@@ -315,11 +315,11 @@ export function plan(agent: AgentId, ctx: InstallContext): Plan {
       ];
       return {
         agent,
-        tooling: `Antigravity / Gemini CLI: ${ctx.temporary ? "" : "hosted "}MCP server, skill and GEMINI.md note`,
+        tooling: `Antigravity / Gemini CLI: ${ctx.claimable ? "" : "hosted "}MCP server, skill and GEMINI.md note`,
         steps,
         gitignore: [],
-        restart: ctx.temporary ? "Start a new session to load the HydraDB MCP server" : "Start a new agy session, run /mcp, pick hydradb and choose Authenticate (Gemini CLI: /mcp auth hydradb)",
-        nextSteps: ctx.temporary ? [] : [APPROVE],
+        restart: ctx.claimable ? "Start a new session to load the HydraDB MCP server" : "Start a new agy session, run /mcp, pick hydradb and choose Authenticate (Gemini CLI: /mcp auth hydradb)",
+        nextSteps: ctx.claimable ? [] : [APPROVE],
       };
     }
     case "openclaw": {
@@ -354,8 +354,8 @@ export function plan(agent: AgentId, ctx: InstallContext): Plan {
         gitignore: [],
         restart: "Add the MCP server below to your agent's MCP settings, if it has them",
         nextSteps: [
-          ...(ctx.temporary ? [] : [`If your agent supports remote MCP servers with OAuth, add the hosted server (no key in it; approve in the browser):\n${HOSTED_JSON_SNIPPET}`]),
-          `${ctx.temporary ? "If your agent supports MCP, add" : "Otherwise use"} the local launcher (reads this folder's .env.local; no key in it):\n${LAUNCHER_JSON_SNIPPET}`,
+          ...(ctx.claimable ? [] : [`If your agent supports remote MCP servers with OAuth, add the hosted server (no key in it; approve in the browser):\n${HOSTED_JSON_SNIPPET}`]),
+          `${ctx.claimable ? "If your agent supports MCP, add" : "Otherwise use"} the local launcher (reads this folder's .env.local; no key in it):\n${LAUNCHER_JSON_SNIPPET}`,
         ],
       };
   }

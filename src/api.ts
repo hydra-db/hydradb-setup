@@ -9,14 +9,14 @@
  *   POST /query            (JSON)           data.chunks
  *   POST /cli/keys         (JSON)           a per-folder key, with the CLI login key
  *   DELETE /cli/keys/{id}                   revoke one of those, or the login key
- *   POST /temporary-databases   (no key)    a database without an account
- *   GET  /temporary-databases/current       how that database stands
- *   POST /temporary-databases/claim-link    a new link for a person to claim it
+ *   POST /databases/claimable   (no key)    a database without an account
+ *   GET  /databases/claimable               how that database stands
+ *   POST /databases/claimable/link          a new link for a person to claim it
  *
  * Every response is an envelope: read `data`, errors in `error.code`.
  */
 import { BILLING_URL } from "./config";
-import type { CreatedTemporary, CurrentTemporary } from "./temporary";
+import type { CreatedClaimable, CurrentClaimable } from "./claimable";
 
 export type FetchFn = (url: string, init?: RequestInit) => Promise<Response>;
 
@@ -32,7 +32,7 @@ export type ApiError = {
 
 export type ApiResult<T> = { ok: true; status: number; data: T } | { ok: false; error: ApiError };
 
-export const USER_AGENT = "hydradb-cli/0.2.1";
+export const USER_AGENT = "hydradb-cli/0.3.0";
 
 export class HydraApi {
   constructor(
@@ -99,16 +99,16 @@ export class HydraApi {
   }
 
   /** Never repeated by itself: a create whose answer was lost may have been done. */
-  createTemporary(body: { agent?: string; database?: string }, device?: string) {
-    return this.request<CreatedTemporary>("POST", "/temporary-databases", { json: body, headers: device ? { "X-HydraDB-Device": device } : undefined });
+  createClaimable(body: { database?: string }, device?: string) {
+    return this.request<CreatedClaimable>("POST", "/databases/claimable", { json: body, headers: device ? { "X-HydraDB-Device": device } : undefined });
   }
 
-  currentTemporary() {
-    return this.request<CurrentTemporary>("GET", "/temporary-databases/current");
+  currentClaimable() {
+    return this.request<CurrentClaimable>("GET", "/databases/claimable");
   }
 
   newClaimLink() {
-    return this.request<{ database?: string; claim_url?: string; expires_at?: string; delete_if_empty_at?: string }>("POST", "/temporary-databases/claim-link");
+    return this.request<{ database?: string; claim_url?: string; expires_at?: string; delete_if_empty_at?: string }>("POST", "/databases/claimable/link");
   }
 
   listDatabases() {
@@ -190,14 +190,14 @@ export function explainError(status: number, body: unknown, raw = ""): ApiError 
   const upgradeUrl = str(detail.upgrade_url) ?? str(errObj?.details?.upgrade_url);
   const link = upgradeUrl || BILLING_URL;
   let explain: string;
-  if (code === "TEMPORARY_DATABASE_EXPIRED")
+  if (code === "CLAIMABLE_DATABASE_EXPIRED")
     explain =
-      `This database was temporary, and it was deleted because ${detail.deleted_empty === true ? "nothing was added to it and " : ""}nobody claimed it. Your own files were not touched. Run \`npx -y @hydradb/setup@latest init\` again for a new one, or run \`npx -y @hydradb/setup@latest login\` first to use your HydraDB account.`;
-  else if (detail.temporary === true && code === "PLAN_LIMITED")
-    explain = `This temporary database has used its included usage. Searching still works, with a small daily limit; adding content doesn't. To add more, a person claims it and adds a plan: \`npx -y @hydradb/setup@latest claim\` gives the link.`;
-  else if (detail.temporary === true && (code === "DAILY_READ_LIMIT" || code === "DAILY_LIMIT"))
-    explain = `This temporary database has used today's limit. It resets at ${localResetTime(str(detail.resets_at)) ?? "midnight UTC"}. ${CLAIM_FIRST}`;
-  else if (code === "CLAIM_REQUIRED") explain = `That needs an owner, and nobody owns this temporary database yet. ${CLAIM_FIRST}`;
+      `This database was deleted because ${detail.deleted_empty === true ? "nothing was added to it and " : ""}nobody claimed it. Your own files were not touched. Run \`npx -y @hydradb/setup@latest init\` again for a new one, or run \`npx -y @hydradb/setup@latest login\` first to use your HydraDB account.`;
+  else if (detail.claimable === true && code === "PLAN_LIMITED")
+    explain = `This claimable database has used its included usage. Searching still works, with a small daily limit; adding content doesn't. To add more, a person claims it and adds a plan: \`npx -y @hydradb/setup@latest claim\` gives the link.`;
+  else if (detail.claimable === true && (code === "DAILY_READ_LIMIT" || code === "DAILY_LIMIT"))
+    explain = `This claimable database has used today's limit. It resets at ${localResetTime(str(detail.resets_at)) ?? "midnight UTC"}. ${CLAIM_FIRST}`;
+  else if (code === "CLAIM_REQUIRED") explain = `That needs an owner, and nobody owns this claimable database yet. ${CLAIM_FIRST}`;
   else if (status === 401) explain = "The API key was refused. It may have been revoked: run `npx -y @hydradb/setup@latest login` again.";
   else if (status === 403) explain = "This key is not allowed to do that in this workspace (for example a read-only member's key).";
   else if (status === 402 && code === "PLAN_LIMITED") explain = planLimitedMessage(upgradeUrl);

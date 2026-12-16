@@ -62,7 +62,7 @@ export function configFile(env: Env): string {
 }
 
 /**
- * This computer's id for the daily limit on temporary databases: random, made
+ * This computer's id for the daily limit on claimable databases: random, made
  * once, kept in ~/.hydradb. Not the MAC address or the machine id: cloud agents
  * started from one image share those, and would use up each other's limit.
  * Undefined when it can't be kept, or the file was damaged: the request then goes

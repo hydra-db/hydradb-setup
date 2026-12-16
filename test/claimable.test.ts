@@ -7,7 +7,7 @@ import { deviceId, writeLogin } from "../src/config";
 import { resolveCreds } from "../src/creds";
 import { FakeRunner, RealRunner, type Runner } from "../src/runner";
 import { explainError } from "../src/api";
-import { describeTemporary } from "../src/temporary";
+import { describeClaimable } from "../src/claimable";
 import { sandbox, fakeFetch, read, write, KEY } from "./helpers";
 
 const TKEY = "hdb_live_TEMP0001.tempsecrettempsecret1111";
@@ -23,15 +23,15 @@ const refusal = (status: number, code: string, detail: Record<string, unknown> =
   body: { success: false, error: { code, message: `server says ${code}` }, detail: { error_code: code, ...detail } },
 });
 
-/** A HydraDB with temporary databases. `on` replaces single answers. */
+/** A HydraDB with claimable databases. `on` replaces single answers. */
 function server(on: { create?: Reply | "lost"; current?: Reply; link?: Reply } = {}) {
   const bodies: Record<string, unknown>[] = [];
   let made = 0;
   const ff = fakeFetch({
-    "POST /temporary-databases": (_u, init) => {
+    "POST /databases/claimable": (_u, init) => {
       const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
       if (on.create && on.create !== "lost" && on.create.status === 404) return on.create;
-      if (body.database === "?" || !body.agent) return refusal(400, "BAD_REQUEST");
+      if (body.database === "?") return refusal(400, "BAD_REQUEST");
       bodies.push(body);
       if (on.create === "lost") throw new Error("socket hang up");
       if (on.create) return on.create;
@@ -44,8 +44,8 @@ function server(on: { create?: Reply | "lost"; current?: Reply; link?: Reply } =
         },
       };
     },
-    "GET /temporary-databases/current": () => on.current ?? { status: 200, body: { status: "live", database: "support-bot", expires_at: inDays(30), documents: 0, memories: 0 } },
-    "POST /temporary-databases/claim-link": () => on.link ?? { status: 200, body: { database: "support-bot", claim_url: `${LINK}-new`, expires_at: inDays(30) } },
+    "GET /databases/claimable": () => on.current ?? { status: 200, body: { status: "live", database: "support-bot", expires_at: inDays(30), documents: 0, memories: 0 } },
+    "POST /databases/claimable/link": () => on.link ?? { status: 200, body: { database: "support-bot", claim_url: `${LINK}-new`, expires_at: inDays(30) } },
     "GET /databases/status": () => ({ status: 200, body: { data: { infra: { ready_for_ingestion: true } } } }),
     "GET /databases": () => ({ status: 200, body: { data: {} } }),
     "POST /cli/keys": () => ({ status: 201, body: { data: { api_key_id: "hdb_live_PROJ0001", full_api_key: FOLDER_KEY, label: "app on mbp" } } }),
@@ -68,15 +68,15 @@ async function cli(s: S, argv: string[], fetchFn: ReturnType<typeof server>["fn"
 }
 
 const envFile = (s: S) => read(path.join(s.dir, ".env.local"));
-const records = (s: S) => JSON.parse(read(path.join(s.env.HYDRADB_CONFIG_DIR!, "temporary.json"))) as Record<string, { claim_url?: string; claimed_by?: string; database: string }>;
+const records = (s: S) => JSON.parse(read(path.join(s.env.HYDRADB_CONFIG_DIR!, "claimable.json"))) as Record<string, { claim_url?: string; claimed_by?: string; database: string }>;
 const signIn = (s: S) =>
   writeLogin(s.env, { version: 1, api_key: KEY, api_key_source: "cli", base_url: "https://api.hydradb.com", dashboard_url: "https://dashboard.hydradb.com", workspace_id: "ws1", workspace_name: "W", database: "db1", email: "ada@example.com", created_at: "x" });
 const start = ["init", "-y", "--agent", "codex", "--database", "support-bot"];
 
-async function withTemporary(t: { after: (f: () => void) => void }): Promise<S> {
+async function withClaimable(t: { after: (f: () => void) => void }): Promise<S> {
   const s = sandbox();
   t.after(s.cleanup);
-  const r = await cli(s, [...start, "--temporary"], server().fn);
+  const r = await cli(s, [...start, "--claimable"], server().fn);
   assert.equal(r.code, 0, r.all);
   return s;
 }
@@ -88,12 +88,12 @@ test("not signed in, run by an agent: it gets the question and both commands, an
   assert.equal(r.code, 2);
   const q = JSON.parse(r.out);
   assert.deepEqual(q.options.map((o: { label: string; recommended: boolean }) => [o.label, o.recommended]), [["Try it now, no sign-up", true], ["Use my HydraDB account", false]]);
-  assert.equal(q.if_nobody_answers, "npx -y @hydradb/setup@latest init -y --agent codex --database support-bot --json --temporary");
+  assert.equal(q.if_nobody_answers, "npx -y @hydradb/setup@latest init -y --agent codex --database support-bot --json --claimable");
   assert.deepEqual(q.options[1].commands[0], "npx -y @hydradb/setup@latest login");
   assert.equal(ff.creates(), 0);
   assert.deepEqual(fs.readdirSync(s.dir), []);
   const human = await cli(s, start, server().fn);
-  assert.match(human.err, /When nobody can answer, a temporary database is the way on: npx .*--temporary/);
+  assert.match(human.err, /When nobody can answer, a claimable database is the way on: npx .*--claimable/);
 });
 
 test("a folder name with a quote or a space survives in the suggested command", async (t) => {
@@ -104,12 +104,12 @@ test("a folder name with a quote or a space survives in the suggested command", 
   assert.ok(JSON.parse(r.out).if_nobody_answers.includes(`'${odd.replace(/'/g, "'\\''")}'`), r.out);
 });
 
-test("--temporary: key in the env file, link outside the project, both private, agent on the folder's key", async (t) => {
+test("--claimable: key in the env file, link outside the project, both private, agent on the folder's key", async (t) => {
   const s = sandbox(); t.after(s.cleanup);
   const ff = server();
-  const r = await cli(s, [...start, "--temporary", "--json"], ff.fn);
+  const r = await cli(s, [...start, "--claimable", "--json"], ff.fn);
   assert.equal(r.code, 0, r.all);
-  assert.deepEqual(ff.bodies, [{ agent: "codex", database: "support-bot" }]);
+  assert.deepEqual(ff.bodies, [{ database: "support-bot" }]);
   assert.ok(ff.calls.filter((c) => c.method === "POST").every((c) => !c.headers.Authorization), "no key sent to make one");
   assert.match(envFile(s), new RegExp(`^HYDRADB_API_KEY=${TKEY.replace(".", "\\.")}$`, "m"));
   assert.match(envFile(s), /^HYDRADB_DATABASE=support-bot$/m);
@@ -118,32 +118,32 @@ test("--temporary: key in the env file, link outside the project, both private, 
   for (const f of fs.readdirSync(s.dir, { recursive: true, withFileTypes: true })) {
     if (f.isFile()) assert.ok(!read(path.join(f.parentPath, f.name)).includes("claim#"), `${f.name} has the claim link`);
   }
-  const saved = path.join(s.env.HYDRADB_CONFIG_DIR!, "temporary.json");
+  const saved = path.join(s.env.HYDRADB_CONFIG_DIR!, "claimable.json");
   if (process.platform !== "win32") assert.equal(fs.statSync(saved).mode & 0o777, 0o600);
   assert.ok(!read(saved).includes("tempsecret"), "no key secret in the record");
   // The hosted MCP server signs in to an account; this folder has none.
   const toml = read(path.join(s.dir, ".codex", "config.toml"));
-  assert.match(toml, /\[mcp_servers\.hydradb-temporary\]\ncommand = "npx"/);
+  assert.match(toml, /\[mcp_servers\.hydradb-claimable\]\ncommand = "npx"/);
   assert.ok(!fs.existsSync(path.join(s.home, ".codex", "config.toml")));
   assert.match(read(path.join(s.dir, "AGENTS.md")), /Before deploying/);
   const obj = JSON.parse(r.out);
-  assert.equal(obj.temporary.status, "created");
-  assert.equal(obj.temporary.claim_url, LINK);
-  assert.match(obj.temporary.tell_user.join("\n"), /30 days left[\s\S]*claim#link-one[\s\S]*This link is for your user: show it to them now/);
+  assert.equal(obj.claimable.status, "created");
+  assert.equal(obj.claimable.claim_url, LINK);
+  assert.match(obj.claimable.tell_user.join("\n"), /30 days left[\s\S]*claim#link-one[\s\S]*This link is for your user: show it to them now/);
 });
 
 test("the human output names the deadline, the link and what the server includes", async (t) => {
   const s = sandbox(); t.after(s.cleanup);
-  const r = await cli(s, [...start, "--temporary"], server().fn);
-  assert.match(r.out, /✓ Temporary database created: support-bot/);
-  assert.match(r.out, /HYDRADB_API_KEY in \.env\.local: the temporary database's key \(not displayed\)/);
+  const r = await cli(s, [...start, "--claimable"], server().fn);
+  assert.match(r.out, /✓ Claimable database created: support-bot/);
+  assert.match(r.out, /HYDRADB_API_KEY in \.env\.local: the claimable database's key \(not displayed\)/);
   assert.match(r.out, /This link is for your user: show it to them now\. Anyone who has it can claim the database, so it doesn't belong in code/);
   assert.match(r.out, /Included: \$25\.00 of usage, 200 searches a day \(20 in thinking mode\)/);
 });
 
 test("a person at their own terminal isn't told to show the link to a user", async (t) => {
   const s = sandbox(); t.after(s.cleanup);
-  const r = await cli(s, [...start, "--temporary"], server().fn, { answers: [] });
+  const r = await cli(s, [...start, "--claimable"], server().fn, { answers: [] });
   assert.match(r.out, /claim#link-one/);
   assert.match(r.out, /Anyone who has it can claim the database/);
   assert.doesNotMatch(r.out, /your user/);
@@ -154,13 +154,13 @@ test("a computer names itself when it asks for one, always the same way, and now
   const ff = server();
   const other = path.join(s.home, "other-app");
   fs.mkdirSync(other);
-  await cli(s, [...start, "--temporary"], ff.fn);
-  await cli({ ...s, dir: other }, [...start, "--temporary"], ff.fn);
-  const sent = ff.calls.filter((c) => c.method === "POST" && c.url.pathname === "/temporary-databases").map((c) => c.headers["X-HydraDB-Device"]);
+  await cli(s, [...start, "--claimable"], ff.fn);
+  await cli({ ...s, dir: other }, [...start, "--claimable"], ff.fn);
+  const sent = ff.calls.filter((c) => c.method === "POST" && c.url.pathname === "/databases/claimable").map((c) => c.headers["X-HydraDB-Device"]);
   assert.equal(sent.length, 2);
   assert.match(sent[0]!, /^[0-9a-f]{32}$/);
   assert.equal(sent[1], sent[0]);
-  assert.ok(ff.calls.filter((c) => c.url.pathname !== "/temporary-databases").every((c) => !c.headers["X-HydraDB-Device"]));
+  assert.ok(ff.calls.filter((c) => c.url.pathname !== "/databases/claimable").every((c) => !c.headers["X-HydraDB-Device"]));
   const file = path.join(s.env.HYDRADB_CONFIG_DIR!, "device");
   if (process.platform !== "win32") assert.equal(fs.statSync(file).mode & 0o777, 0o600);
   fs.writeFileSync(file, "not an id\n");
@@ -170,7 +170,7 @@ test("a computer names itself when it asks for one, always the same way, and now
 test("every agent id gets a setup that needs no account", async (t) => {
   for (const agent of ["claude-code", "codex", "cursor", "vscode", "copilot-cli", "copilot-agent", "windsurf", "gemini", "openclaw", "generic"]) {
     const s = sandbox(); t.after(s.cleanup);
-    const r = await cli(s, ["init", "-y", "--agent", agent, "--temporary"], server().fn, { runner: new FakeRunner(["gemini"]) });
+    const r = await cli(s, ["init", "-y", "--agent", agent, "--claimable"], server().fn, { runner: new FakeRunner(["gemini"]) });
     assert.equal(r.code, 0, r.all);
     const files = [s.dir, s.home].flatMap((d) => fs.readdirSync(d, { recursive: true, withFileTypes: true })).filter((f) => f.isFile() && /mcp|config\.toml|settings/.test(f.name));
     // A server that is switched off needs nothing.
@@ -179,7 +179,7 @@ test("every agent id gets a setup that needs no account", async (t) => {
   }
 });
 
-test("at a terminal: Enter or 1 is the temporary one, 2 is the account, anything else asks again, closing it changes nothing", async (t) => {
+test("at a terminal: Enter or 1 is the claimable one, 2 is the account, anything else asks again, closing it changes nothing", async (t) => {
   for (const answers of [[""], ["1"], ["maybe", " 1 "]]) {
     const s = sandbox(); t.after(s.cleanup);
     const r = await cli(s, ["init"], server().fn, { answers });
@@ -197,8 +197,8 @@ test("at a terminal: Enter or 1 is the temporary one, 2 is the account, anything
   }
 });
 
-test("a server without temporary databases: no question, the sign-in as before", async (t) => {
-  for (const reply of [refusal(404, "NOT_FOUND"), refusal(404, "TEMPORARY_DATABASES_OFF")]) {
+test("a server without claimable databases: no question, the sign-in as before", async (t) => {
+  for (const reply of [refusal(404, "NOT_FOUND"), refusal(404, "CLAIMABLE_DATABASES_OFF")]) {
     const s = sandbox(); t.after(s.cleanup);
     const r = await cli(s, [...start, "--json"], server({ create: reply }).fn);
     assert.equal(r.code, 1);
@@ -209,12 +209,12 @@ test("a server without temporary databases: no question, the sign-in as before",
 test("asked for one that can't be had: says why, how to go on with an account, and saves nothing", async (t) => {
   const until = { resets_at: "2026-12-17T12:05:00Z", sign_up_url: "https://dashboard.hydradb.com/sign-up" };
   for (const [reply, why, maybe] of [
-    [refusal(404, "TEMPORARY_DATABASES_OFF"), /doesn't offer them/, false],
+    [refusal(404, "CLAIMABLE_DATABASES_OFF"), /doesn't offer them/, false],
     [refusal(404, "NOT_FOUND"), /doesn't offer them/, false],
-    [refusal(429, "TEMPORARY_DATABASES_FULL", { limit: "day" }), /none are left for now/, false],
-    [refusal(429, "TEMPORARY_DATABASES_FULL", { limit: "device", ...until }), /this computer has made all it can today\. The next one can be made on .*December.*\. To go on now, sign up for a free account \(https:\/\/dashboard\.hydradb\.com\/sign-up\)/, false],
-    [refusal(429, "TEMPORARY_DATABASES_FULL", { limit: "network_hour", ...until }), /your network \(everyone who shares your IP address\) has made all it can in one hour\. The next one can be made on .*December/, false],
-    [refusal(429, "TEMPORARY_DATABASES_FULL", { limit: "network_day", ...until }), /has made all it can in 24 hours\. The next one/, false],
+    [refusal(429, "CLAIMABLE_DATABASES_FULL", { limit: "day" }), /none are left for now/, false],
+    [refusal(429, "CLAIMABLE_DATABASES_FULL", { limit: "device", ...until }), /this computer has made all it can today\. The next one can be made on .*December.*\. To go on now, sign up for a free account \(https:\/\/dashboard\.hydradb\.com\/sign-up\)/, false],
+    [refusal(429, "CLAIMABLE_DATABASES_FULL", { limit: "network_hour", ...until }), /your network \(everyone who shares your IP address\) has made all it can in one hour\. The next one can be made on .*December/, false],
+    [refusal(429, "CLAIMABLE_DATABASES_FULL", { limit: "network_day", ...until }), /has made all it can in 24 hours\. The next one/, false],
     [refusal(429, "RATE_LIMITED"), /too many requests/, false],
     [refusal(503, "SERVICE_UNAVAILABLE"), /couldn't make one/, false],
     [{ status: 502, body: "bad gateway" }, /didn't confirm/, true],
@@ -222,20 +222,20 @@ test("asked for one that can't be had: says why, how to go on with an account, a
   ] as [Reply, RegExp, boolean][]) {
     const s = sandbox(); t.after(s.cleanup);
     const ff = server({ create: reply });
-    const r = await cli(s, [...start, "--temporary"], ff.fn);
+    const r = await cli(s, [...start, "--claimable"], ff.fn);
     assert.equal(r.code, 1);
     assert.match(r.err, why);
     assert.match(r.err, /setup@latest login/);
     assert.equal(/made anyway/.test(r.err), maybe, r.err);
-    assert.ok(!fs.existsSync(path.join(s.dir, ".env.local")) && !fs.existsSync(path.join(s.env.HYDRADB_CONFIG_DIR!, "temporary.json")));
-    assert.ok(ff.calls.filter((c) => c.url.pathname === "/temporary-databases").length === 1, "never sent twice");
+    assert.ok(!fs.existsSync(path.join(s.dir, ".env.local")) && !fs.existsSync(path.join(s.env.HYDRADB_CONFIG_DIR!, "claimable.json")));
+    assert.ok(ff.calls.filter((c) => c.url.pathname === "/databases/claimable").length === 1, "never sent twice");
   }
 });
 
 test("the answer gets lost: one request, no key saved, and it says the create may have happened", async (t) => {
   const s = sandbox(); t.after(s.cleanup);
   const ff = server({ create: "lost" });
-  const r = await cli(s, [...start, "--temporary"], ff.fn);
+  const r = await cli(s, [...start, "--claimable"], ff.fn);
   assert.equal(r.code, 1);
   assert.equal(ff.creates(), 1);
   assert.match(r.err, /Could not reach api\.hydradb\.com[\s\S]*made anyway/);
@@ -243,26 +243,26 @@ test("the answer gets lost: one request, no key saved, and it says the create ma
 
 test("a refused name is the person's to fix, not a reason to sign in", async (t) => {
   const s = sandbox(); t.after(s.cleanup);
-  const r = await cli(s, [...start, "--temporary"], server({ create: refusal(400, "BAD_REQUEST") }).fn);
-  assert.match(r.err, /No temporary database was made: server says BAD_REQUEST/);
+  const r = await cli(s, [...start, "--claimable"], server({ create: refusal(400, "BAD_REQUEST") }).fn);
+  assert.match(r.err, /No claimable database was made: server says BAD_REQUEST/);
   assert.doesNotMatch(r.err, /login/);
 });
 
 test("at a terminal, a full server goes straight on to the sign-in", async (t) => {
   const s = sandbox(); t.after(s.cleanup);
-  const ff = server({ create: refusal(429, "TEMPORARY_DATABASES_FULL", { limit: "day" }) });
+  const ff = server({ create: refusal(429, "CLAIMABLE_DATABASES_FULL", { limit: "day" }) });
   // The sign-in itself can't finish here: what matters is that it was started.
-  const r = await cli(s, ["init", "--temporary", "--no-browser", "--timeout", "1"], async (u, i) => (u.includes("/oauth/") ? new Response("{}", { status: 400 }) : ff.fn(u, i)), { answers: [] });
+  const r = await cli(s, ["init", "--claimable", "--no-browser", "--timeout", "1"], async (u, i) => (u.includes("/oauth/") ? new Response("{}", { status: 400 }) : ff.fn(u, i)), { answers: [] });
   assert.match(r.err, /none are left for now\. Going on with your HydraDB account\./);
   assert.ok(ff.creates() === 1);
   assert.doesNotMatch(r.all, /setup complete/);
 });
 
-test("flags that contradict --temporary are refused before anything is made", async (t) => {
+test("flags that contradict --claimable are refused before anything is made", async (t) => {
   const s = sandbox(); t.after(s.cleanup);
   for (const extra of [["--account"], ["--key-from-env"], ["--workspace", "ws1"]]) {
     const ff = server();
-    const r = await cli(s, ["init", "-y", "--temporary", ...extra], ff.fn);
+    const r = await cli(s, ["init", "-y", "--claimable", ...extra], ff.fn);
     assert.equal(r.code, 1);
     assert.match(r.err, new RegExp(`can't be used with ${extra[0]}`));
     assert.equal(ff.calls.length, 0);
@@ -284,12 +284,12 @@ test("a key already in the environment is used, not passed over for a new databa
   assert.match(r.err, /--key-from-env/);
 });
 
-test("an exported key or database that would win over the temporary one stops it, with nothing made", async (t) => {
+test("an exported key or database that would win over the claimable one stops it, with nothing made", async (t) => {
   const s = sandbox(); t.after(s.cleanup);
   for (const [k, v, why] of [["HYDRADB_API_KEY", KEY, /unset HYDRADB_API_KEY/], ["HYDRADB_DATABASE", "other-db", /HYDRADB_DATABASE=other-db.*unset HYDRADB_DATABASE/]] as const) {
     s.env[k] = v;
     const ff = server();
-    const r = await cli(s, [...start, "--temporary"], ff.fn);
+    const r = await cli(s, [...start, "--claimable"], ff.fn);
     assert.equal(r.code, 1, k);
     assert.match(r.err, why);
     assert.equal(ff.creates(), 0);
@@ -299,7 +299,7 @@ test("an exported key or database that would win over the temporary one stops it
 });
 
 test("run again with another key exported: refused; the folder's own key exported is fine", async (t) => {
-  const s = await withTemporary(t);
+  const s = await withClaimable(t);
   s.env.HYDRADB_API_KEY = KEY;
   const other = await cli(s, start, server().fn);
   assert.equal(other.code, 1);
@@ -314,7 +314,7 @@ test("the folder names another server: the database is made there, where its key
     if (where === "env file") write(path.join(s.dir, ".env.local"), "HYDRADB_BASE_URL=https://staging.example\n");
     else writeLogin(s.env, { version: 1, api_key: KEY, api_key_source: "cli", base_url: "https://staging.example", dashboard_url: "https://d.example", created_at: "x" });
     const ff = server();
-    const r = await cli(s, [...start, "--temporary"], ff.fn);
+    const r = await cli(s, [...start, "--claimable"], ff.fn);
     assert.equal(r.code, 0, r.all);
     assert.deepEqual([...new Set(ff.calls.map((c) => new URL(c.url).origin))], ["https://staging.example"], where);
     assert.equal(resolveCreds(s.dir, s.env).baseUrl, "https://staging.example");
@@ -326,29 +326,29 @@ test("the folder names another server: the database is made there, where its key
   assert.ok(asked.calls.every((c) => new URL(c.url).origin === "https://staging.example"), "asked another server whether it has any");
 });
 
-test("signed in: uses that account, says which, and mentions the throwaway one only where there is one", async (t) => {
+test("signed in: uses that account, says which, and mentions the claimable one only where there is one", async (t) => {
   for (const [ff, offered] of [[server(), true], [server({ create: refusal(404, "NOT_FOUND") }), false]] as const) {
     const s = sandbox(); t.after(s.cleanup);
     signIn(s);
     const r = await cli(s, ["init", "-y", "--agent", "codex"], ff.fn);
     assert.equal(r.code, 0, r.all);
     assert.match(r.out, /✓ Using your account: ada@example\.com/);
-    assert.equal(/--temporary --force/.test(r.out), offered);
+    assert.equal(/--claimable --force/.test(r.out), offered);
     assert.equal(ff.creates(), 0);
     assert.match(envFile(s), /HYDRADB_API_KEY=hdb_live_PROJ0001/);
   }
 });
 
-test("the folder's own key is not replaced by a temporary one without --force", async (t) => {
+test("the folder's own key is not replaced by a claimable one without --force", async (t) => {
   const s = sandbox(); t.after(s.cleanup);
   write(path.join(s.dir, ".env.local"), `OTHER=1\nHYDRADB_API_KEY=${FOLDER_KEY}\nHYDRADB_DATABASE=db1\n`);
-  const ordinary = { current: refusal(404, "NOT_A_TEMPORARY_DATABASE") };
+  const ordinary = { current: refusal(404, "NOT_A_CLAIMABLE_DATABASE") };
   const ff = server(ordinary);
-  const r = await cli(s, ["init", "-y", "--temporary"], ff.fn);
+  const r = await cli(s, ["init", "-y", "--claimable"], ff.fn);
   assert.equal(r.code, 1);
   assert.equal(ff.creates(), 0);
   assert.match(envFile(s), /PROJ0001/);
-  const forced = await cli(s, ["init", "-y", "--temporary", "--force"], server(ordinary).fn);
+  const forced = await cli(s, ["init", "-y", "--claimable", "--force"], server(ordinary).fn);
   assert.equal(forced.code, 0, forced.all);
   assert.match(envFile(s), /^OTHER=1\nHYDRADB_API_KEY=hdb_live_TEMP0001/);
   assert.match(forced.out, /key that was in \.env\.local still works/);
@@ -357,25 +357,25 @@ test("the folder's own key is not replaced by a temporary one without --force", 
 test("not signed in, but the folder has a working key: it is used as it is; a refused one is reported", async (t) => {
   const s = sandbox(); t.after(s.cleanup);
   write(path.join(s.dir, ".env.local"), `HYDRADB_API_KEY=${FOLDER_KEY}\nHYDRADB_DATABASE=db1\n`);
-  const ff = server({ current: refusal(404, "NOT_A_TEMPORARY_DATABASE") });
+  const ff = server({ current: refusal(404, "NOT_A_CLAIMABLE_DATABASE") });
   const r = await cli(s, ["init", "-y", "--json"], ff.fn);
   assert.equal(r.code, 0, r.all);
   assert.equal(JSON.parse(r.out).key, "existing");
-  assert.equal(JSON.parse(r.out).temporary, undefined);
+  assert.equal(JSON.parse(r.out).claimable, undefined);
   assert.equal(ff.creates(), 0);
   const bad = await cli(s, ["init", "-y"], server({ current: refusal(401, "UNAUTHORIZED") }).fn);
   assert.equal(bad.code, 1);
   assert.match(bad.err, /was refused[\s\S]*login/);
 });
 
-test("run again: the same database with the days left, with or without --temporary", async (t) => {
-  const s = await withTemporary(t);
+test("run again: the same database with the days left, with or without --claimable", async (t) => {
+  const s = await withClaimable(t);
   const before = envFile(s);
-  for (const argv of [start, [...start, "--temporary"]]) {
+  for (const argv of [start, [...start, "--claimable"]]) {
     const ff = server({ current: { status: 200, body: { status: "live", database: "support-bot", expires_at: inDays(2), documents: 12, memories: 3 } } });
     const r = await cli(s, argv, ff.fn);
     assert.equal(r.code, 0, r.all);
-    assert.match(r.out, /✓ Using your temporary database: support-bot/);
+    assert.match(r.out, /✓ Using your claimable database: support-bot/);
     assert.match(r.out, /2 days left[\s\S]*claim#link-one/);
     assert.equal(ff.creates(), 0);
     assert.equal(envFile(s), before);
@@ -383,7 +383,7 @@ test("run again: the same database with the days left, with or without --tempora
 });
 
 test("last day: says what will be lost", async (t) => {
-  const s = await withTemporary(t);
+  const s = await withClaimable(t);
   const ff = server({ current: { status: 200, body: { status: "live", database: "support-bot", expires_at: inDays(0.4), documents: 12, memories: 1 } } });
   for (const argv of [start, ["status"], ["doctor"]]) {
     assert.match((await cli(s, argv, ff.fn)).out, /LAST DAY: this database is deleted on .*, and 12 documents and 1 memory with it/, argv[0]);
@@ -391,56 +391,56 @@ test("last day: says what will be lost", async (t) => {
 });
 
 test("HydraDB can't be reached: still the same database, from what this computer remembers", async (t) => {
-  const s = await withTemporary(t);
+  const s = await withClaimable(t);
   const r = await cli(s, start, async () => { throw new Error("offline"); });
   assert.equal(r.code, 0, r.all);
-  assert.match(r.out, /Using your temporary database[\s\S]*30 days left/);
+  assert.match(r.out, /Using your claimable database[\s\S]*30 days left/);
   const st = await cli(s, ["status", "--json"], async () => { throw new Error("offline"); });
-  assert.equal(JSON.parse(st.out).temporary.status, "unknown");
+  assert.equal(JSON.parse(st.out).claimable.status, "unknown");
 });
 
 test("claimed: says who has it once, keeps the key, and the link is forgotten", async (t) => {
-  const s = await withTemporary(t);
+  const s = await withClaimable(t);
   const claimed = { current: { status: 200, body: { status: "claimed", database: "support-bot", claimed_by: "a***@example.com" } } };
   const before = envFile(s);
   const r = await cli(s, start, server(claimed).fn);
   assert.match(r.out, /now belongs to a\*\*\*@example\.com\. It no longer expires/);
   assert.doesNotMatch(r.out, /claim#/);
   assert.equal(envFile(s), before);
-  assert.doesNotMatch(read(path.join(s.dir, "AGENTS.md")), /temporary until someone claims/);
+  assert.doesNotMatch(read(path.join(s.dir, "AGENTS.md")), /claimable until someone claims/);
   assert.equal(Object.values(records(s))[0]!.claim_url, undefined);
   const again = server(claimed);
   assert.doesNotMatch((await cli(s, ["status"], again.fn)).out, /belongs to/);
   // Its place is taken only on purpose.
-  const blocked = await cli(s, [...start, "--temporary"], again.fn);
+  const blocked = await cli(s, [...start, "--claimable"], again.fn);
   assert.equal(blocked.code, 1);
   assert.match(blocked.err, /already belongs to/);
   assert.equal(again.creates(), 0);
 });
 
-test("expired, not signed in: the account is recommended now; --temporary starts a new one in its place", async (t) => {
-  const s = await withTemporary(t);
-  const gone = { current: refusal(401, "TEMPORARY_DATABASE_EXPIRED") };
+test("expired, not signed in: the account is recommended now; --claimable starts a new one in its place", async (t) => {
+  const s = await withClaimable(t);
+  const gone = { current: refusal(401, "CLAIMABLE_DATABASE_EXPIRED") };
   const q = JSON.parse((await cli(s, [...start, "--json"], server(gone).fn)).out);
   assert.match(q.question, /was deleted[\s\S]*files were not touched/);
   assert.deepEqual(q.options.map((o: { label: string }) => o.label), ["Use my HydraDB account", "Try it now, no sign-up"]);
   const ff = server(gone);
-  const r = await cli(s, ["init", "-y", "--agent", "codex", "--database", "other", "--temporary"], ff.fn);
+  const r = await cli(s, ["init", "-y", "--agent", "codex", "--database", "other", "--claimable"], ff.fn);
   assert.equal(r.code, 0, r.all);
   assert.match(envFile(s), /HYDRADB_DATABASE=other/, "the old name is replaced with the old key");
   assert.equal(envFile(s).match(/HYDRADB_API_KEY=/g)?.length, 1);
 });
 
 test("expired, reported as a view before the key is closed, is expired all the same", async (t) => {
-  const s = await withTemporary(t);
+  const s = await withClaimable(t);
   const r = await cli(s, [...start, "--json"], server({ current: { status: 200, body: { status: "expired", database: "support-bot", expires_at: inDays(-1) } } }).fn);
   assert.equal(JSON.parse(r.out).choose, true);
 });
 
 test("expired, then signed in: the account's database and key, not the old name", async (t) => {
-  const s = await withTemporary(t);
+  const s = await withClaimable(t);
   signIn(s);
-  const r = await cli(s, ["init", "-y", "--agent", "codex"], server({ current: refusal(401, "TEMPORARY_DATABASE_EXPIRED") }).fn);
+  const r = await cli(s, ["init", "-y", "--agent", "codex"], server({ current: refusal(401, "CLAIMABLE_DATABASE_EXPIRED") }).fn);
   assert.equal(r.code, 0, r.all);
   assert.match(envFile(s), /HYDRADB_API_KEY=hdb_live_PROJ0001/);
   assert.match(envFile(s), /HYDRADB_DATABASE=db1/);
@@ -452,7 +452,7 @@ test("expired, then the account: the old name in a file read first stops it, wit
   signIn(s);
   write(path.join(s.dir, ".env"), `HYDRADB_API_KEY=${TKEY}\n`);
   write(path.join(s.dir, ".env.local"), "HYDRADB_DATABASE=support-bot\n");
-  const gone = () => server({ current: refusal(401, "TEMPORARY_DATABASE_EXPIRED") }).fn;
+  const gone = () => server({ current: refusal(401, "CLAIMABLE_DATABASE_EXPIRED") }).fn;
   const r = await cli(s, ["init", "-y", "--agent", "codex", "--account"], gone());
   assert.equal(r.code, 1);
   assert.match(r.err, /\.env\.local still sets HYDRADB_DATABASE=support-bot/);
@@ -462,36 +462,36 @@ test("expired, then the account: the old name in a file read first stops it, wit
   assert.equal(resolveCreds(s.dir, s.env).database, "db1");
 });
 
-test("Codex: the account's server is off in a temporary folder, and on again once the folder moves to the account", async (t) => {
+test("Codex: the account's server is off in a claimable folder, and on again once the folder moves to the account", async (t) => {
   const s = sandbox(); t.after(s.cleanup);
   const local = path.join(s.dir, ".codex", "config.toml");
   write(path.join(s.home, ".codex", "config.toml"), '[mcp_servers.hydradb]\nurl = "https://mcp.hydradb.com"\n');
   write(local, 'model = "x"\n');
-  assert.equal((await cli(s, [...start, "--temporary"], server().fn)).code, 0);
+  assert.equal((await cli(s, [...start, "--claimable"], server().fn)).code, 0);
   assert.match(read(local), /\[mcp_servers\.hydradb\]\n#.*\nurl = "https:\/\/mcp\.hydradb\.com"\nenabled = false/);
-  assert.match(read(path.join(s.dir, "AGENTS.md")), /use the `hydradb-temporary` server/);
+  assert.match(read(path.join(s.dir, "AGENTS.md")), /use the `hydradb-claimable` server/);
   assert.equal(read(path.join(s.home, ".codex", "config.toml")), '[mcp_servers.hydradb]\nurl = "https://mcp.hydradb.com"\n', "other projects keep it");
   signIn(s);
   const r = await cli(s, ["init", "-y", "--agent", "codex", "--account"], server().fn);
   assert.equal(r.code, 0, r.all);
   assert.equal(read(local), 'model = "x"\n');
-  assert.doesNotMatch(read(path.join(s.dir, "AGENTS.md")), /hydradb-temporary/);
+  assert.doesNotMatch(read(path.join(s.dir, "AGENTS.md")), /hydradb-claimable/);
 });
 
 test("Codex: a hydradb server the person made with a command is left alone, because a url would stop Codex from starting", async (t) => {
   const s = sandbox(); t.after(s.cleanup);
   write(path.join(s.home, ".codex", "config.toml"), '[mcp_servers.hydradb]\ncommand = "mine"\n');
-  assert.equal((await cli(s, [...start, "--temporary"], server().fn)).code, 0);
+  assert.equal((await cli(s, [...start, "--claimable"], server().fn)).code, 0);
   const toml = read(path.join(s.dir, ".codex", "config.toml"));
-  assert.match(toml, /hydradb-temporary/);
+  assert.match(toml, /hydradb-claimable/);
   assert.doesNotMatch(toml, /\[mcp_servers\.hydradb\]/);
 });
 
-test("signed in with a live temporary database here: kept, until --account moves the folder and passes the link on", async (t) => {
-  const s = await withTemporary(t);
+test("signed in with a live claimable database here: kept, until --account moves the folder and passes the link on", async (t) => {
+  const s = await withClaimable(t);
   signIn(s);
   const kept = await cli(s, start, server().fn);
-  assert.match(kept.out, /Using your temporary database/);
+  assert.match(kept.out, /Using your claimable database/);
   assert.equal(JSON.parse(read(path.join(s.dir, ".hydradb"))).workspace_id, "tmp1");
   const r = await cli(s, ["init", "-y", "--account"], server().fn);
   assert.equal(r.code, 0, r.all);
@@ -500,16 +500,16 @@ test("signed in with a live temporary database here: kept, until --account moves
 });
 
 test("claimed, then set up for another workspace: that workspace's key and database, as an ordinary folder", async (t) => {
-  const s = await withTemporary(t);
+  const s = await withClaimable(t);
   signIn(s);
   const r = await cli(s, ["init", "-y", "--json", "--agent", "codex", "--workspace", "ws1", "--database", "db1"], server({ current: { status: 200, body: { status: "claimed", database: "support-bot", claimed_by: "a***@example.com" } } }).fn);
   assert.equal(r.code, 0, r.all);
-  assert.equal(JSON.parse(r.out).temporary, undefined);
+  assert.equal(JSON.parse(r.out).claimable, undefined);
   assert.match(envFile(s), /HYDRADB_API_KEY=hdb_live_PROJ0001[\s\S]*HYDRADB_DATABASE=db1/);
 });
 
 test("--account, and the server can't make folder keys: the old key still goes", async (t) => {
-  const s = await withTemporary(t);
+  const s = await withClaimable(t);
   signIn(s);
   const ff = server();
   const r = await cli(s, ["init", "-y", "--account"], async (u, i) => (u.endsWith("/cli/keys") ? new Response("{}", { status: 404 }) : ff.fn(u, i)));
@@ -518,15 +518,15 @@ test("--account, and the server can't make folder keys: the old key still goes",
 });
 
 test("claim: a new link each time, remembered in place of the old; nothing to claim is said plainly", async (t) => {
-  const s = await withTemporary(t);
+  const s = await withClaimable(t);
   const r = await cli(s, ["claim", "--json"], server().fn);
   assert.equal(JSON.parse(r.out).claim_url, `${LINK}-new`);
   assert.equal(Object.values(records(s))[0]!.claim_url, `${LINK}-new`);
   for (const [link, current, code, says] of [
-    [refusal(409, "TEMPORARY_DATABASE_CLAIMED"), { status: 200, body: { status: "claimed", database: "support-bot", claimed_by: "a***@example.com" } }, 0, /belongs to a\*\*\*@example/],
-    [refusal(401, "TEMPORARY_DATABASE_EXPIRED"), undefined, 1, /was deleted because nobody claimed it/],
-    [refusal(404, "NOT_A_TEMPORARY_DATABASE"), undefined, 1, /isn't temporary/],
-    [refusal(404, "NOT_FOUND"), undefined, 1, /has no temporary databases/],
+    [refusal(409, "DATABASE_ALREADY_CLAIMED"), { status: 200, body: { status: "claimed", database: "support-bot", claimed_by: "a***@example.com" } }, 0, /belongs to a\*\*\*@example/],
+    [refusal(401, "CLAIMABLE_DATABASE_EXPIRED"), undefined, 1, /was deleted because nobody claimed it/],
+    [refusal(404, "NOT_A_CLAIMABLE_DATABASE"), undefined, 1, /isn't claimable/],
+    [refusal(404, "NOT_FOUND"), undefined, 1, /has no claimable databases/],
     [refusal(503, "SERVICE_UNAVAILABLE"), undefined, 1, /Try again in a minute/],
   ] as [Reply, Reply | undefined, number, RegExp][]) {
     const a = await cli(s, ["claim"], server({ link, current }).fn);
@@ -543,8 +543,8 @@ test("claim: a new link each time, remembered in place of the old; nothing to cl
 
 test("claim: already claimed is final, even when the owner's name can't be fetched", async (t) => {
   for (const [detail, who] of [[{}, "its new owner"], [{ claimed_by: "a***@example.com" }, "a***@example.com"]] as const) {
-    const s = await withTemporary(t);
-    const r = await cli(s, ["claim"], server({ link: refusal(409, "TEMPORARY_DATABASE_CLAIMED", detail), current: refusal(503, "SERVICE_UNAVAILABLE") }).fn);
+    const s = await withClaimable(t);
+    const r = await cli(s, ["claim"], server({ link: refusal(409, "DATABASE_ALREADY_CLAIMED", detail), current: refusal(503, "SERVICE_UNAVAILABLE") }).fn);
     assert.equal(r.code, 0, r.all);
     assert.ok(r.out.includes(`now belongs to ${who}. It no longer expires`), r.out);
     assert.doesNotMatch(r.out, /deleted|claim#/);
@@ -556,16 +556,16 @@ test("claim: already claimed is final, even when the owner's name can't be fetch
 });
 
 test("claim works in a folder whose record was lost: the key is enough", async (t) => {
-  const s = await withTemporary(t);
-  fs.rmSync(path.join(s.env.HYDRADB_CONFIG_DIR!, "temporary.json"));
+  const s = await withClaimable(t);
+  fs.rmSync(path.join(s.env.HYDRADB_CONFIG_DIR!, "claimable.json"));
   assert.equal((await cli(s, ["claim"], server().fn)).code, 0);
   assert.equal(Object.values(records(s))[0]!.claim_url, `${LINK}-new`);
-  write(path.join(s.env.HYDRADB_CONFIG_DIR!, "temporary.json"), "{broken");
+  write(path.join(s.env.HYDRADB_CONFIG_DIR!, "claimable.json"), "{broken");
   assert.equal((await cli(s, ["status"], server().fn)).code, 0);
 });
 
 test("doctor: explains an expired key, used-up usage and the daily limit without a billing link", async (t) => {
-  const s = await withTemporary(t);
+  const s = await withClaimable(t);
   const doctor = async (over: Record<string, Reply>) => {
     const ff = server();
     return (await cli(s, ["doctor"], async (u, i) => {
@@ -573,22 +573,22 @@ test("doctor: explains an expired key, used-up usage and the daily limit without
       return o ? new Response(JSON.stringify(o.body), { status: o.status }) : ff.fn(u, i);
     })).out;
   };
-  assert.match(await doctor({ "GET /databases": refusal(401, "TEMPORARY_DATABASE_EXPIRED") }), /✗ key: This database was temporary/);
-  const used = await doctor({ "POST /context/ingest": refusal(402, "PLAN_LIMITED", { temporary: true }) });
-  assert.match(used, /✓ owner: This database is temporary/);
-  assert.match(used, /✗ store: This temporary database has used its included usage\. Searching still works/);
-  const daily = await doctor({ "POST /context/ingest": refusal(402, "DAILY_LIMIT", { temporary: true, resets_at: "2026-12-17T00:00:00Z" }) });
+  assert.match(await doctor({ "GET /databases": refusal(401, "CLAIMABLE_DATABASE_EXPIRED") }), /✗ key: This database was deleted because nobody claimed it/);
+  const used = await doctor({ "POST /context/ingest": refusal(402, "PLAN_LIMITED", { claimable: true }) });
+  assert.match(used, /✓ owner: Nobody has claimed this database yet/);
+  assert.match(used, /✗ store: This claimable database has used its included usage\. Searching still works/);
+  const daily = await doctor({ "POST /context/ingest": refusal(402, "DAILY_LIMIT", { claimable: true, resets_at: "2026-12-17T00:00:00Z" }) });
   assert.match(daily, /used today's limit/);
-  assert.match(await doctor({ "POST /context/ingest": refusal(403, "CLAIM_REQUIRED", { temporary: true }) }), /needs an owner/);
+  assert.match(await doctor({ "POST /context/ingest": refusal(403, "CLAIM_REQUIRED", { claimable: true }) }), /needs an owner/);
   assert.doesNotMatch(used + daily, /dashboard\.hydradb\.com\/billing/);
 });
 
-test("unlink leaves an unclaimed temporary database alone and says why", async (t) => {
-  const s = await withTemporary(t);
+test("unlink leaves an unclaimed claimable database alone and says why", async (t) => {
+  const s = await withClaimable(t);
   const ff = server();
   const r = await cli(s, ["unlink"], ff.fn);
   assert.equal(r.code, 1);
-  assert.match(r.out, /temporary database support-bot/);
+  assert.match(r.out, /claimable database support-bot/);
   assert.match(envFile(s), /TEMP0001/);
   assert.equal(ff.calls.length, 0);
 });
@@ -600,7 +600,7 @@ test("a key file git tracks, or a folder that can't be written, stops it before 
   write(path.join(s.dir, ".env.local"), "A=1\n");
   await git.run("git", ["add", "-f", ".env.local"], { cwd: s.dir });
   const ff = server();
-  const r = await cli(s, [...start, "--temporary"], ff.fn, { runner: git });
+  const r = await cli(s, [...start, "--claimable"], ff.fn, { runner: git });
   assert.equal(r.code, 1);
   assert.match(r.err, /tracked by git/);
   assert.equal(ff.creates(), 0);
@@ -608,7 +608,7 @@ test("a key file git tracks, or a folder that can't be written, stops it before 
     const ro = sandbox(); t.after(() => { fs.chmodSync(ro.dir, 0o700); ro.cleanup(); });
     write(path.join(ro.dir, ".gitignore"), ".env.local\n");
     fs.chmodSync(ro.dir, 0o500);
-    const r2 = await cli(ro, ["init", "-y", "--temporary"], ff.fn);
+    const r2 = await cli(ro, ["init", "-y", "--claimable"], ff.fn);
     assert.equal(r2.code, 1);
     assert.equal(ff.creates(), 0);
   }
@@ -617,7 +617,7 @@ test("a key file git tracks, or a folder that can't be written, stops it before 
 test("made, but the key can't be saved: the person still gets the link", { skip: process.platform === "win32" || process.getuid?.() === 0 }, async (t) => {
   const s = sandbox(); t.after(() => { fs.chmodSync(s.dir, 0o700); s.cleanup(); });
   const ff = server();
-  const r = await cli(s, [...start, "--temporary"], async (u, i) => {
+  const r = await cli(s, [...start, "--claimable"], async (u, i) => {
     const res = await ff.fn(u, i);
     fs.chmodSync(s.dir, 0o500);
     return res;
@@ -629,7 +629,7 @@ test("made, but the key can't be saved: the person still gets the link", { skip:
 test("an empty one: setup, status and a new link say it goes sooner, until something is added", async (t) => {
   const s = sandbox(); t.after(s.cleanup);
   const soon = /It is empty\. If nothing is added to it, it is deleted sooner, on /;
-  const made = await cli(s, [...start, "--temporary"], server().fn);
+  const made = await cli(s, [...start, "--claimable"], server().fn);
   assert.match(made.out, soon);
   const live = (more: object) => ({ status: 200, body: { status: "live", database: "support-bot", expires_at: inDays(30), ...more } });
   assert.match((await cli(s, ["status"], server({ current: live({ delete_if_empty_at: inDays(10) }) }).fn)).out, soon);
@@ -639,13 +639,13 @@ test("an empty one: setup, status and a new link say it goes sooner, until somet
 });
 
 test("a deleted one says whether it was empty", () => {
-  const said = (detail: object) => explainError(401, { detail: { error_code: "TEMPORARY_DATABASE_EXPIRED", ...detail } }).explain;
+  const said = (detail: object) => explainError(401, { detail: { error_code: "CLAIMABLE_DATABASE_EXPIRED", ...detail } }).explain;
   assert.match(said({ deleted_empty: true }), /nothing was added to it and nobody claimed it/);
   assert.doesNotMatch(said({}), /nothing was added/);
 });
 
 test("a missing deadline, or one that has passed, doesn't break the words", () => {
-  assert.match(describeTemporary({ state: "live", record: { database: "d" } }, true)[0]!, /deleted at its deadline/);
-  assert.equal(describeTemporary({ state: "unknown", record: { database: "d", expires_at: inDays(-2), claim_url: LINK } }, true).length, 1, "no link to a deleted database");
-  assert.deepEqual(describeTemporary({ state: "none" }, true), []);
+  assert.match(describeClaimable({ state: "live", record: { database: "d" } }, true)[0]!, /deleted at its deadline/);
+  assert.equal(describeClaimable({ state: "unknown", record: { database: "d", expires_at: inDays(-2), claim_url: LINK } }, true).length, 1, "no link to a deleted database");
+  assert.deepEqual(describeClaimable({ state: "none" }, true), []);
 });

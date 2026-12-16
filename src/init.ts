@@ -15,10 +15,10 @@ import { readText } from "./fsutil";
 import { resolveCreds } from "./creds";
 import type { Runner } from "./runner";
 import { unreachable } from "./proxy";
-import { checkCanSave, describeLimits, describeTemporary, explainCreateFailure, lookUpTemporary, saveTemporary, temporaryOffered, type CreatedTemporary, type Temporary } from "./temporary";
+import { checkCanSave, describeLimits, describeClaimable, explainCreateFailure, lookUpClaimable, saveClaimable, claimableOffered, type CreatedClaimable, type Claimable } from "./claimable";
 
 const DEFAULT_DATABASE = "my-first-db";
-const UNCONFIRMED = "If a temporary database was made anyway, nobody has its key, and it is deleted by itself. To try once more, run the same command again.";
+const UNCONFIRMED = "If a claimable database was made anyway, nobody has its key, and it is deleted by itself. To try once more, run the same command again.";
 
 export const GOALS = ["agent", "knowledge", "coding", "explore"] as const;
 
@@ -41,14 +41,14 @@ export type InitOptions = {
   device?: string;
   /** Called when there is no key at all; returns a login or throws. */
   loginIfNeeded?: () => Promise<LoginConfig>;
-  /** --temporary: a database without an account. */
-  temporary?: boolean;
-  /** --account: the HydraDB account, also where the folder has a temporary database. */
+  /** --claimable: a database without an account. */
+  claimable?: boolean;
+  /** --account: the HydraDB account, also where the folder has a claimable database. */
   account?: boolean;
   /** An agent reads the result first, not the person. */
   viaAgent?: boolean;
   /** Asks a person at the terminal. Unset: nobody is there, so the question goes to the caller as StartChoice. */
-  ask?: (q: StartChoice) => Promise<"temporary" | "account">;
+  ask?: (q: StartChoice) => Promise<"claimable" | "account">;
   log?: (line: string) => void;
 };
 
@@ -69,7 +69,7 @@ export type InitResult = {
   key_label?: string;
   /** The signed-in account, when its key is used. */
   account?: string;
-  temporary?: {
+  claimable?: {
     status: "created" | "live" | "claimed";
     expires_at?: string;
     /** When it is deleted if nothing is added to it. */
@@ -77,7 +77,7 @@ export type InitResult = {
     /** As good as ownership of the database: for the person, not for code or a pull request. */
     claim_url?: string;
     claimed_by?: string;
-    limits?: CreatedTemporary["limits"];
+    limits?: CreatedClaimable["limits"];
     /** What to tell the person. */
     tell_user: string[];
   };
@@ -88,19 +88,19 @@ export class InitError extends Error {}
 /** No key and no sign-in: the person picks how to start. */
 export class StartChoice extends InitError {
   constructor(
-    /** The folder's temporary database is gone, so the account is the better way on. */
+    /** The folder's claimable database is gone, so the account is the better way on. */
     readonly expired: boolean,
   ) {
     super(
       expired
-        ? "This folder's temporary HydraDB database was deleted, because nobody claimed it. Your own files were not touched. How do you want to go on?"
+        ? "This folder's HydraDB database was deleted, because nobody claimed it. Your own files were not touched. How do you want to go on?"
         : "This computer is not signed in to HydraDB. How do you want to start?",
     );
   }
 }
 
-/** No temporary database could be made. With someone at the terminal, setup goes on with the sign-in. */
-class TemporaryUnavailable extends InitError {}
+/** No claimable database could be made. With someone at the terminal, setup goes on with the sign-in. */
+class ClaimableUnavailable extends InitError {}
 
 function exportedKey(envFile: string): string {
   return `This environment has a HydraDB key in HYDRADB_API_KEY, and it is used before any key in ${envFile}. Nothing was changed. To use that key, run init with --key-from-env. Otherwise unset it (\`unset HYDRADB_API_KEY\`), then run init again.`;
@@ -118,9 +118,9 @@ export async function runInit(o: InitOptions): Promise<InitResult> {
   try {
     return await initOnce(o);
   } catch (err) {
-    if (!(err instanceof TemporaryUnavailable) || !o.loginIfNeeded) throw err;
+    if (!(err instanceof ClaimableUnavailable) || !o.loginIfNeeded) throw err;
     o.log?.(`${err.message} Going on with your HydraDB account.`);
-    return initOnce({ ...o, temporary: false, account: true });
+    return initOnce({ ...o, claimable: false, account: true });
   }
 }
 
@@ -131,8 +131,8 @@ async function initOnce(o: InitOptions): Promise<InitResult> {
   if (o.agent && !isAgentId(o.agent)) throw new InitError(`Unknown --agent "${o.agent}". Use one of: claude-code, codex, cursor, vscode, copilot-cli, copilot-agent, windsurf, gemini, openclaw, generic.`);
   if (o.goal && !(GOALS as readonly string[]).includes(o.goal)) throw new InitError(`Unknown --goal "${o.goal}". Use one of: ${GOALS.join(", ")}.`);
 
-  if (o.temporary && (o.account || o.keyFromEnv || o.workspace)) {
-    throw new InitError(`--temporary makes a database without an account, so it can't be used with ${o.account ? "--account" : o.keyFromEnv ? "--key-from-env" : "--workspace"}. Nothing was changed.`);
+  if (o.claimable && (o.account || o.keyFromEnv || o.workspace)) {
+    throw new InitError(`--claimable makes a database without an account, so it can't be used with ${o.account ? "--account" : o.keyFromEnv ? "--key-from-env" : "--workspace"}. Nothing was changed.`);
   }
 
   const warnings: string[] = [];
@@ -154,12 +154,12 @@ async function initOnce(o: InitOptions): Promise<InitResult> {
   const folderKey = effective("HYDRADB_API_KEY")?.v;
   const envFile = effective("HYDRADB_API_KEY")?.file ?? info.envFile;
 
-  // The key: env (cloud agents) → the folder's temporary database → CLI login
-  // → the folder's own key → the person's choice: a temporary database, or a sign-in.
+  // The key: env (cloud agents) → the folder's claimable database → CLI login
+  // → the folder's own key → the person's choice: a claimable database, or a sign-in.
   let apiKey: string | undefined;
   let login: LoginConfig | null = null;
   let mode: "env" | "account" | "folder" | "create" = "env";
-  let temporary: Temporary = { state: "none" };
+  let claimable: Claimable = { state: "none" };
   const folderBase = resolveCreds(o.dir, { ...o.env, HYDRADB_API_KEY: undefined }, o.baseFlag).baseUrl;
   if (o.keyFromEnv) {
     apiKey = o.env.HYDRADB_API_KEY;
@@ -167,33 +167,33 @@ async function initOnce(o: InitOptions): Promise<InitResult> {
   } else {
     login = readLogin(o.env);
     if (folderKey && !signIns(login).some((si) => si.api_key === folderKey)) {
-      temporary = await lookUpTemporary(new HydraApi(folderBase, folderKey, o.fetchFn), o.env, folderKey);
+      claimable = await lookUpClaimable(new HydraApi(folderBase, folderKey, o.fetchFn), o.env, folderKey);
     }
-    const isTemporary = temporary.state === "live" || temporary.state === "claimed" || (temporary.state === "unknown" && !!temporary.record);
-    const gone = temporary.state === "expired";
+    const isClaimable = claimable.state === "live" || claimable.state === "claimed" || (claimable.state === "unknown" && !!claimable.record);
+    const gone = claimable.state === "expired";
     // Asked for the account, or for a workspace of it, and this database isn't in it.
-    const leaves = temporary.state === "claimed" ? !!o.workspace && o.workspace !== temporary.record?.workspace_id : o.account || !!o.workspace;
-    if (o.temporary) {
-      mode = isTemporary && temporary.state !== "claimed" && !o.force ? "folder" : "create";
+    const leaves = claimable.state === "claimed" ? !!o.workspace && o.workspace !== claimable.record?.workspace_id : o.account || !!o.workspace;
+    if (o.claimable) {
+      mode = isClaimable && claimable.state !== "claimed" && !o.force ? "folder" : "create";
       if (mode === "create" && folderKey && !gone && !o.force) {
         throw new InitError(
-          temporary.state === "claimed"
-            ? `This folder's database already belongs to ${temporary.record?.claimed_by}, so it no longer expires. Nothing was changed. Run init without --temporary to keep using it, or pass --force for a new temporary database here.`
-            : `${envFile} already has a HydraDB key. Nothing was changed. Run init without --temporary to use it, or pass --force to replace it with a temporary database's.`,
+          claimable.state === "claimed"
+            ? `This folder's database already belongs to ${claimable.record?.claimed_by}, so it no longer expires. Nothing was changed. Run init without --claimable to keep using it, or pass --force for a new claimable database here.`
+            : `${envFile} already has a HydraDB key. Nothing was changed. Run init without --claimable to use it, or pass --force to replace it with a claimable database's.`,
         );
       }
-    } else if (isTemporary && !leaves) mode = "folder";
+    } else if (isClaimable && !leaves) mode = "folder";
     else if (login || o.account || o.workspace) mode = "account";
     else if (folderKey && !gone) {
-      if (temporary.state === "refused") throw new InitError(`The HydraDB key in ${envFile} was refused: it may have been revoked. Nothing was changed. Run \`npx -y @hydradb/setup@latest login\`, then run init again with --force to replace it.`);
+      if (claimable.state === "refused") throw new InitError(`The HydraDB key in ${envFile} was refused: it may have been revoked. Nothing was changed. Run \`npx -y @hydradb/setup@latest login\`, then run init again with --force to replace it.`);
       mode = "folder";
     } else if (o.env.HYDRADB_API_KEY?.trim()) {
       throw new InitError(exportedKey(envFile));
     } else {
       const choice = new StartChoice(gone);
       // Not offered where the server has none: then it is the sign-in, as ever.
-      if (!(await temporaryOffered(new HydraApi(folderBase, "", o.fetchFn)))) mode = "account";
-      else if (o.ask) mode = (await o.ask(choice)) === "temporary" ? "create" : "account";
+      if (!(await claimableOffered(new HydraApi(folderBase, "", o.fetchFn)))) mode = "account";
+      else if (o.ask) mode = (await o.ask(choice)) === "claimable" ? "create" : "account";
       else throw choice;
     }
     if (mode === "account") {
@@ -208,10 +208,10 @@ async function initOnce(o: InitOptions): Promise<InitResult> {
       apiKey = mode === "folder" ? folderKey : undefined;
     }
   }
-  // A temporary database this folder used, and won't use any more.
-  const dropped = mode !== "folder" && (temporary.state === "expired" || !!temporary.record) ? temporary : undefined;
+  // A claimable database this folder used, and won't use any more.
+  const dropped = mode !== "folder" && (claimable.state === "expired" || !!claimable.record) ? claimable : undefined;
   if (dropped && dropped.state !== "expired" && dropped.record) {
-    warnings.push(...describeTemporary(dropped, o.viaAgent === true).map((line, i) => (i ? line : `This folder no longer uses ${dropped.record!.database}. ${line}`)));
+    warnings.push(...describeClaimable(dropped, o.viaAgent === true).map((line, i) => (i ? line : `This folder no longer uses ${dropped.record!.database}. ${line}`)));
   }
 
   // A database or collection the folder already uses must agree with the
@@ -232,8 +232,8 @@ async function initOnce(o: InitOptions): Promise<InitResult> {
       );
     }
   }
-  // An account has no database by the name of a temporary one it never owned.
-  const folderDatabase = dropped && mode === "account" ? undefined : effective("HYDRADB_DATABASE")?.v || (mode === "folder" ? (readLink(o.dir)?.database ?? temporary.record?.database) : undefined);
+  // An account has no database by the name of a claimable one it never owned.
+  const folderDatabase = dropped && mode === "account" ? undefined : effective("HYDRADB_DATABASE")?.v || (mode === "folder" ? (readLink(o.dir)?.database ?? claimable.record?.database) : undefined);
   let database = o.database || (o.keyFromEnv ? o.env.HYDRADB_DATABASE : folderDatabase) || login?.database || (mode === "create" ? DEFAULT_DATABASE : undefined);
   const collection = o.collection || (o.keyFromEnv ? o.env.HYDRADB_COLLECTION : effective("HYDRADB_COLLECTION")?.v) || undefined;
   if (!database) throw new InitError("No database given. Run `npx -y @hydradb/setup@latest login` first (its sign-in page picks a database, or creates my-first-db), or pass --database <name>.");
@@ -247,10 +247,10 @@ async function initOnce(o: InitOptions): Promise<InitResult> {
     // The old database's name in a file that is read before the one written below.
     const have = effective("HYDRADB_DATABASE");
     if (have && have.v !== database && have.file !== envFile) {
-      throw new InitError(`${have.file} still sets HYDRADB_DATABASE=${have.v}, the temporary database this folder no longer uses, and it is read before ${envFile}. Nothing was changed. Remove that line, then run init again.`);
+      throw new InitError(`${have.file} still sets HYDRADB_DATABASE=${have.v}, the claimable database this folder no longer uses, and it is read before ${envFile}. Nothing was changed. Remove that line, then run init again.`);
     }
   }
-  let workspaceId = o.workspace || login?.workspace_id || (mode === "folder" ? (temporary.record?.workspace_id ?? readLink(o.dir)?.workspace_id) : undefined);
+  let workspaceId = o.workspace || login?.workspace_id || (mode === "folder" ? (claimable.record?.workspace_id ?? readLink(o.dir)?.workspace_id) : undefined);
   // The login key only works in its own workspace: going on would write
   // memories into the signed-in workspace while the link names another.
   if (o.workspace && login?.workspace_id && o.workspace !== login.workspace_id) {
@@ -306,38 +306,37 @@ async function initOnce(o: InitOptions): Promise<InitResult> {
   let keyLabel: string | undefined;
   let forceKey = false;
   let wrote: EnvWriteResult | null = null;
-  let created: CreatedTemporary | undefined;
+  let created: CreatedClaimable | undefined;
   if (mode === "folder") keySource = "existing";
   if (mode === "create") {
     try {
       checkCanSave(o.env, o.dir);
     } catch (err) {
-      throw new InitError(`A temporary database's key and link couldn't be saved here, so none was made: ${(err as Error).message}`);
+      throw new InitError(`A claimable database's key and link couldn't be saved here, so none was made: ${(err as Error).message}`);
     }
-    // The agent is only for servers from before 17 December 2026, which refuse a request without it.
-    const r = await new HydraApi(base, "", o.fetchFn).createTemporary({ agent: agent ?? "other", database }, deviceId(o.env));
-    if (!r.ok && r.error.status === 400) throw new InitError(`No temporary database was made: ${r.error.message}`);
+    const r = await new HydraApi(base, "", o.fetchFn).createClaimable({ database }, deviceId(o.env));
+    if (!r.ok && r.error.status === 400) throw new InitError(`No claimable database was made: ${r.error.message}`);
     const d = r.ok ? r.data : undefined;
     if (!d?.api_key || !d.database) {
       const cause: ReturnType<typeof explainCreateFailure> = r.ok || r.error.status === 0 ? { why: "HydraDB didn't confirm that one was made", sure: false } : explainCreateFailure(r.error);
       const account = (cause.signUp ? `To go on now, sign up for a free account (${cause.signUp}) and run` : "Use a HydraDB account instead: run") + " `npx -y @hydradb/setup@latest login` (the user approves it in a browser), then run init again with --account.";
       if (!r.ok && r.error.status === 0) throw new InitError(`${unreachable([base], o.env)} No key was saved. ${UNCONFIRMED}`);
-      throw new TemporaryUnavailable(`Temporary databases aren't available right now: ${cause.why}. ${cause.sure ? "" : `${UNCONFIRMED} `}${o.loginIfNeeded ? "" : account}`.trim());
+      throw new ClaimableUnavailable(`Claimable databases aren't available right now: ${cause.why}. ${cause.sure ? "" : `${UNCONFIRMED} `}${o.loginIfNeeded ? "" : account}`.trim());
     }
     created = d;
     apiKey = d.api_key;
     database = d.database;
     workspaceId = d.workspace_id;
     keySource = "project";
-    if (folderKey && !dropped && temporary.state !== "refused") warnings.push(`The key that was in ${envFile} still works. If you don't need it any more, revoke it in the dashboard under API keys.`);
-    temporary = { state: "live", record: { database, workspace_id: d.workspace_id, expires_at: d.expires_at, claim_url: d.claim_url }, delete_if_empty_at: d.delete_if_empty_at };
+    if (folderKey && !dropped && claimable.state !== "refused") warnings.push(`The key that was in ${envFile} still works. If you don't need it any more, revoke it in the dashboard under API keys.`);
+    claimable = { state: "live", record: { database, workspace_id: d.workspace_id, expires_at: d.expires_at, claim_url: d.claim_url }, delete_if_empty_at: d.delete_if_empty_at };
     // This is the only time the key and the link are shown, so they are saved
     // before anything else can fail.
     try {
-      saveTemporary(o.env, d.api_key, temporary.record!);
+      saveClaimable(o.env, d.api_key, claimable.record!);
       wrote = upsertEnvFile(path.join(o.dir, envFile), [{ key: "HYDRADB_API_KEY", value: d.api_key }], true);
     } catch (err) {
-      throw new InitError(`The temporary database ${database} was made, but its key couldn't be saved: ${(err as Error).message}${d.claim_url ? ` To keep it, open this link and sign in: ${d.claim_url}` : ""}`);
+      throw new InitError(`The claimable database ${database} was made, but its key couldn't be saved: ${(err as Error).message}${d.claim_url ? ` To keep it, open this link and sign in: ${d.claim_url}` : ""}`);
     }
   }
   if (!o.keyFromEnv && login) {
@@ -415,9 +414,9 @@ async function initOnce(o: InitOptions): Promise<InitResult> {
   }
 
   // 3. Agent plan. A database that may still be deleted is "live"; one claimed keeps its own key.
-  const standing = (mode !== "folder" && mode !== "create") || !temporary.record ? undefined : temporary.state === "claimed" ? "claimed" : "live";
+  const standing = (mode !== "folder" && mode !== "create") || !claimable.record ? undefined : claimable.state === "claimed" ? "claimed" : "live";
   const pl = agent
-    ? plan(agent, { dir: o.dir, home: o.home, database, workspaceId, apiKey: o.keyFromEnv ? undefined : apiKey, keyFromEnv: !!o.keyFromEnv, temporary: standing, runner: o.runner })
+    ? plan(agent, { dir: o.dir, home: o.home, database, workspaceId, apiKey: o.keyFromEnv ? undefined : apiKey, keyFromEnv: !!o.keyFromEnv, claimable: standing, runner: o.runner })
     : null;
 
   // 4. .gitignore (updated before any key was made, above).
@@ -446,7 +445,7 @@ async function initOnce(o: InitOptions): Promise<InitResult> {
   const api = new HydraApi(base, apiKey!, o.fetchFn, agent ? { "X-HydraDB-Setup-Agent": agent } : {});
   const check = await api.databaseStatus(database);
   if (!check.ok) warnings.push(`Couldn't confirm the database yet: ${check.error.explain}`);
-  const offer = keySource === "project" && login && (await temporaryOffered(new HydraApi(folderBase, "", o.fetchFn)));
+  const offer = keySource === "project" && login && (await claimableOffered(new HydraApi(folderBase, "", o.fetchFn)));
 
   return {
     ok: true,
@@ -457,7 +456,7 @@ async function initOnce(o: InitOptions): Promise<InitResult> {
     warnings,
     next_steps: [
       ...(pl?.nextSteps ?? []),
-      ...(offer ? ["`init --temporary --force` makes a throwaway database here instead of your account's."] : []),
+      ...(offer ? ["`init --claimable --force` makes a claimable database here instead of using your account's."] : []),
       "`npx -y @hydradb/setup@latest doctor` checks the setup: it stores a test memory and finds it again.",
     ],
     restart: pl?.restart,
@@ -468,14 +467,14 @@ async function initOnce(o: InitOptions): Promise<InitResult> {
     ...(login ? { account: login.email } : {}),
     ...(standing
       ? {
-          temporary: {
+          claimable: {
             status: created ? "created" : standing,
-            expires_at: standing === "live" ? temporary.record?.expires_at : undefined,
-            delete_if_empty_at: standing === "live" ? temporary.delete_if_empty_at : undefined,
-            claim_url: temporary.record?.claim_url,
-            claimed_by: temporary.record?.claimed_by,
+            expires_at: standing === "live" ? claimable.record?.expires_at : undefined,
+            delete_if_empty_at: standing === "live" ? claimable.delete_if_empty_at : undefined,
+            claim_url: claimable.record?.claim_url,
+            claimed_by: claimable.record?.claimed_by,
             limits: created?.limits,
-            tell_user: describeTemporary(temporary, o.viaAgent === true),
+            tell_user: describeClaimable(claimable, o.viaAgent === true),
           } as const,
         }
       : {}),
@@ -487,14 +486,14 @@ const ICON: Record<string, string> = { created: "+", updated: "~", unchanged: "=
 export function formatInit(r: InitResult, workspaceName?: string): string {
   const out: string[] = [];
   out.push("HydraDB setup complete", "──────────────────────────────");
-  const t = r.temporary;
-  if (t) out.push(`✓ ${t.status === "created" ? "Temporary database created" : t.status === "live" ? "Using your temporary database" : "Using your database"}: ${r.database}`);
+  const t = r.claimable;
+  if (t) out.push(`✓ ${t.status === "created" ? "Claimable database created" : t.status === "live" ? "Using your claimable database" : "Using your database"}: ${r.database}`);
   else if (r.account) out.push(`✓ Using your account: ${r.account}`);
   out.push(`✓ Folder linked to ${r.database}${workspaceName ? ` (${workspaceName})` : ""}`);
   const env = r.changes.find((c) => c.path === r.env_file);
   if (env) {
     const whose =
-      t?.status === "created" ? "the temporary database's key" : r.key === "project" ? `a new key for this folder${r.key_label ? `, "${r.key_label}"` : ""}` : r.key === "existing" ? "the key already there" : "your login key";
+      t?.status === "created" ? "the claimable database's key" : r.key === "project" ? `a new key for this folder${r.key_label ? `, "${r.key_label}"` : ""}` : r.key === "existing" ? "the key already there" : "your login key";
     out.push(`✓ HYDRADB_API_KEY in ${r.env_file}: ${whose} (not displayed)`);
   }
   if (r.tooling) out.push(`✓ ${r.tooling}`);
