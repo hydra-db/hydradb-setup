@@ -77,8 +77,18 @@ export function deviceId(env: Env): string | undefined {
     const kept = read();
     if (kept) return kept;
     fs.mkdirSync(configDir(env), { recursive: true, mode: 0o700 });
-    writeAtomic(file, `${crypto.randomBytes(16).toString("hex")}\n`, 0o600);
-    // Two first runs at once: both go on with the id that stayed.
+    // Two first runs at once must agree, so the first complete file wins: a link
+    // never replaces one that is there.
+    const tmp = `${file}.${crypto.randomBytes(6).toString("hex")}.tmp`;
+    writeAtomic(tmp, `${crypto.randomBytes(16).toString("hex")}\n`, 0o600);
+    try {
+      if (fs.existsSync(file) && !read()) fs.rmSync(file, { force: true }); // damaged
+      fs.linkSync(tmp, file);
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code !== "EEXIST") fs.copyFileSync(tmp, file, fs.constants.COPYFILE_EXCL); // no hard links here
+    } finally {
+      fs.rmSync(tmp, { force: true });
+    }
     return read();
   } catch {
     return undefined;
