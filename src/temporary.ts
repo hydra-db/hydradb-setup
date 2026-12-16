@@ -24,6 +24,7 @@ export type CreatedTemporary = {
   workspace_id?: string;
   claim_url?: string;
   expires_at?: string;
+  delete_if_empty_at?: string;
   limits?: { usage_micros?: number; daily_queries?: number; daily_thinking_queries?: number };
 };
 
@@ -32,6 +33,9 @@ export type CurrentTemporary = {
   status?: "live" | "claimed" | "expired";
   database?: string;
   expires_at?: string;
+  /** Only while nothing was added to it. */
+  delete_if_empty_at?: string;
+  deleted_empty?: boolean;
   claimed_by?: string;
   documents?: number;
   memories?: number;
@@ -53,6 +57,8 @@ export type Temporary = {
   record?: TemporaryRecord;
   documents?: number;
   memories?: number;
+  /** When it is deleted if it stays empty. Not kept on this computer: adding content ends it. */
+  delete_if_empty_at?: string;
 };
 
 function recordsFile(env: Env): string {
@@ -105,7 +111,7 @@ export async function lookUpTemporary(api: HydraApi, env: Env, apiKey: string): 
     delete now.claim_url;
   }
   if (JSON.stringify(now) !== JSON.stringify(record)) saveTemporary(env, apiKey, now);
-  return { state: v.status, record: now, documents: v.documents, memories: v.memories };
+  return { state: v.status, record: now, documents: v.documents, memories: v.memories, delete_if_empty_at: v.delete_if_empty_at };
 }
 
 export function formatDeadline(iso: string | undefined): string | undefined {
@@ -137,6 +143,8 @@ export function describeTemporary(t: Temporary, now = Date.now()): string[] {
   else if (left <= DAY_MS) out.push(`LAST DAY: this database is deleted on ${when}${inside ? `, and ${inside} with it` : ""}, unless someone claims it.`);
   else out.push(`This database is temporary: it is deleted on ${when} (${plural(Math.round(left / DAY_MS), "day", "days")} left) unless someone claims it.`);
   if (left <= 0) return out;
+  const emptyWhen = formatDeadline(t.delete_if_empty_at);
+  if (emptyWhen) out.push(`It is empty. If nothing is added to it, it is deleted sooner, on ${emptyWhen}.`);
   if (rec.claim_url) out.push(`To keep it, open this link and sign in: ${rec.claim_url}`, "Anyone with this link can claim it. Keep it private: not in code, commits or pull requests.");
   else out.push(`To keep it, run \`${CLAIM_COMMAND}\` for a link.`);
   return out;
@@ -174,7 +182,7 @@ export async function newClaimLink(api: HydraApi, env: Env, apiKey: string): Pro
   if (r.ok && r.data?.claim_url) {
     const rec: TemporaryRecord = { ...temporaryRecord(env, apiKey), database: r.data.database ?? "", expires_at: r.data.expires_at, claim_url: r.data.claim_url };
     saveTemporary(env, apiKey, rec);
-    const lines = describeTemporary({ state: "live", record: rec });
+    const lines = describeTemporary({ state: "live", record: rec, delete_if_empty_at: r.data.delete_if_empty_at });
     return { ok: true, message: [...lines, "Links made before this one no longer work."].join("\n"), claim_url: rec.claim_url, expires_at: rec.expires_at };
   }
   if (r.ok) return { ok: false, message: "HydraDB sent no link. Run the command again." };

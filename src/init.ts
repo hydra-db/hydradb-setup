@@ -70,6 +70,8 @@ export type InitResult = {
   temporary?: {
     status: "created" | "live" | "claimed";
     expires_at?: string;
+    /** When it is deleted if nothing is added to it. */
+    delete_if_empty_at?: string;
     /** As good as ownership of the database: for the person, not for code or a pull request. */
     claim_url?: string;
     claimed_by?: string;
@@ -89,7 +91,7 @@ export class StartChoice extends InitError {
   ) {
     super(
       expired
-        ? "This folder's temporary HydraDB database was deleted, because nobody claimed it in time. Your own files were not touched. How do you want to go on?"
+        ? "This folder's temporary HydraDB database was deleted, because nobody claimed it. Your own files were not touched. How do you want to go on?"
         : "This computer is not signed in to HydraDB. How do you want to start?",
     );
   }
@@ -325,7 +327,7 @@ async function initOnce(o: InitOptions): Promise<InitResult> {
     workspaceId = d.workspace_id;
     keySource = "project";
     if (folderKey && !dropped && temporary.state !== "refused") warnings.push(`The key that was in ${envFile} still works. If you don't need it any more, revoke it in the dashboard under API keys.`);
-    temporary = { state: "live", record: { database, workspace_id: d.workspace_id, expires_at: d.expires_at, claim_url: d.claim_url } };
+    temporary = { state: "live", record: { database, workspace_id: d.workspace_id, expires_at: d.expires_at, claim_url: d.claim_url }, delete_if_empty_at: d.delete_if_empty_at };
     // This is the only time the key and the link are shown, so they are saved
     // before anything else can fail.
     try {
@@ -466,6 +468,7 @@ async function initOnce(o: InitOptions): Promise<InitResult> {
           temporary: {
             status: created ? "created" : standing,
             expires_at: standing === "live" ? temporary.record?.expires_at : undefined,
+            delete_if_empty_at: standing === "live" ? temporary.delete_if_empty_at : undefined,
             claim_url: temporary.record?.claim_url,
             claimed_by: temporary.record?.claimed_by,
             limits: created?.limits,

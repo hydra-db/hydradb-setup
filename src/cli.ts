@@ -253,7 +253,7 @@ export async function run(argv: string[], io: Io): Promise<number> {
         // Only for a key this computer knows as a temporary one: status stays offline otherwise.
         const known = temporaryRecord(io.env, c.apiKey);
         const temp = known && !known.claimed_by ? await lookUpTemporary(new HydraApi(c.baseUrl, c.apiKey!, io.fetchFn), io.env, c.apiKey!) : undefined;
-        const tempLines = !temp ? [] : temp.state === "expired" ? ["This database was temporary, and it was deleted because nobody claimed it in time. Run init again for a new start."] : describeTemporary(temp);
+        const tempLines = !temp ? [] : temp.state === "expired" ? ["This database was temporary, and it was deleted because nobody claimed it. Run init again for a new start."] : describeTemporary(temp);
         const obj = {
           ok: true,
           signed_in: !!lg,

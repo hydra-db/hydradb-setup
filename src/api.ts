@@ -108,7 +108,7 @@ export class HydraApi {
   }
 
   newClaimLink() {
-    return this.request<{ database?: string; claim_url?: string; expires_at?: string }>("POST", "/temporary-databases/claim-link");
+    return this.request<{ database?: string; claim_url?: string; expires_at?: string; delete_if_empty_at?: string }>("POST", "/temporary-databases/claim-link");
   }
 
   listDatabases() {
@@ -192,7 +192,7 @@ export function explainError(status: number, body: unknown, raw = ""): ApiError 
   let explain: string;
   if (code === "TEMPORARY_DATABASE_EXPIRED")
     explain =
-      "This database was temporary, and it was deleted because nobody claimed it in time. Your own files were not touched. Run `npx -y @hydradb/setup@latest init` again for a new one, or run `npx -y @hydradb/setup@latest login` first to use your HydraDB account.";
+      `This database was temporary, and it was deleted because ${detail.deleted_empty === true ? "nothing was added to it and " : ""}nobody claimed it. Your own files were not touched. Run \`npx -y @hydradb/setup@latest init\` again for a new one, or run \`npx -y @hydradb/setup@latest login\` first to use your HydraDB account.`;
   else if (detail.temporary === true && code === "PLAN_LIMITED")
     explain = `This temporary database has used its included usage. Searching still works, with a small daily limit; adding content doesn't. To add more, a person claims it and adds a plan: \`npx -y @hydradb/setup@latest claim\` gives the link.`;
   else if (detail.temporary === true && (code === "DAILY_READ_LIMIT" || code === "DAILY_LIMIT"))

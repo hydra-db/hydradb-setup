@@ -6,6 +6,7 @@ import { run } from "../src/cli";
 import { writeLogin } from "../src/config";
 import { resolveCreds } from "../src/creds";
 import { FakeRunner, RealRunner, type Runner } from "../src/runner";
+import { explainError } from "../src/api";
 import { describeTemporary } from "../src/temporary";
 import { sandbox, fakeFetch, read, write, KEY } from "./helpers";
 
@@ -39,7 +40,7 @@ function server(on: { create?: Reply | "lost"; current?: Reply; link?: Reply } =
         status: 201,
         body: {
           database: body.database ?? "my-first-db", api_key: made === 1 ? TKEY : NEWKEY, api_key_id: "x", workspace_id: `tmp${made}`, claim_url: made === 1 ? LINK : `${LINK}-${made}`,
-          expires_at: inDays(30), limits: { usage_micros: 25_000_000, days: 30, databases: 1, daily_queries: 200, daily_thinking_queries: 20 },
+          expires_at: inDays(30), delete_if_empty_at: inDays(10), limits: { usage_micros: 25_000_000, days: 30, databases: 1, daily_queries: 200, daily_thinking_queries: 20 },
         },
       };
     },
@@ -594,6 +595,24 @@ test("made, but the key can't be saved: the person still gets the link", { skip:
   });
   assert.equal(r.code, 1);
   assert.match(r.err, /key couldn't be saved[\s\S]*claim#link-one/);
+});
+
+test("an empty one: setup, status and a new link say it goes sooner, until something is added", async (t) => {
+  const s = sandbox(); t.after(s.cleanup);
+  const soon = /It is empty\. If nothing is added to it, it is deleted sooner, on /;
+  const made = await cli(s, [...start, "--temporary"], server().fn);
+  assert.match(made.out, soon);
+  const live = (more: object) => ({ status: 200, body: { status: "live", database: "support-bot", expires_at: inDays(30), ...more } });
+  assert.match((await cli(s, ["status"], server({ current: live({ delete_if_empty_at: inDays(10) }) }).fn)).out, soon);
+  assert.doesNotMatch((await cli(s, ["status"], server({ current: live({ documents: 2, memories: 0 }) }).fn)).out, /empty/);
+  const link = await cli(s, ["claim"], server({ link: { status: 200, body: { database: "support-bot", claim_url: LINK, expires_at: inDays(30), delete_if_empty_at: inDays(10) } } }).fn);
+  assert.match(link.out, soon);
+});
+
+test("a deleted one says whether it was empty", () => {
+  const said = (detail: object) => explainError(401, { detail: { error_code: "TEMPORARY_DATABASE_EXPIRED", ...detail } }).explain;
+  assert.match(said({ deleted_empty: true }), /nothing was added to it and nobody claimed it/);
+  assert.doesNotMatch(said({}), /nothing was added/);
 });
 
 test("a missing deadline, or one that has passed, doesn't break the words", () => {
