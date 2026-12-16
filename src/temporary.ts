@@ -129,8 +129,12 @@ function contents(t: Temporary): string {
   return [t.documents ? plural(t.documents, "document", "documents") : "", t.memories ? plural(t.memories, "memory", "memories") : ""].filter(Boolean).join(" and ");
 }
 
-/** What to tell the person about it, one sentence a line. Empty for an ordinary database. */
-export function describeTemporary(t: Temporary, now = Date.now()): string[] {
+/**
+ * What to tell the person about it, one sentence a line. Empty for an ordinary
+ * database. With `viaAgent` an agent reads it first. Told only to keep the link
+ * private, agents hid it from their own user, so it says whose link it is.
+ */
+export function describeTemporary(t: Temporary, viaAgent: boolean, now = Date.now()): string[] {
   const rec = t.record;
   if (t.state === "claimed") return [`This database now belongs to ${rec?.claimed_by}. It no longer expires, and the key stays the same.`];
   if (!rec || rec.claimed_by || (t.state !== "live" && t.state !== "unknown")) return [];
@@ -145,7 +149,7 @@ export function describeTemporary(t: Temporary, now = Date.now()): string[] {
   if (left <= 0) return out;
   const emptyWhen = formatDeadline(t.delete_if_empty_at);
   if (emptyWhen) out.push(`It is empty. If nothing is added to it, it is deleted sooner, on ${emptyWhen}.`);
-  if (rec.claim_url) out.push(`To keep it, open this link and sign in: ${rec.claim_url}`, "Anyone with this link can claim it. Keep it private: not in code, commits or pull requests.");
+  if (rec.claim_url) out.push(`To keep it, open this link and sign in: ${rec.claim_url}`, `${viaAgent ? "This link is for your user: show it to them now. " : ""}Anyone who has it can claim the database, so it doesn't belong in code, commits or pull requests.`);
   else out.push(`To keep it, run \`${CLAIM_COMMAND}\` for a link.`);
   return out;
 }
@@ -177,12 +181,12 @@ export function explainCreateFailure(e: ApiError): { why: string; sure: boolean 
 }
 
 /** `claim`: a new link for the database this key belongs to. The one before it stops working. */
-export async function newClaimLink(api: HydraApi, env: Env, apiKey: string): Promise<{ ok: boolean; message: string; claim_url?: string; expires_at?: string; claimed_by?: string }> {
+export async function newClaimLink(api: HydraApi, env: Env, apiKey: string, viaAgent: boolean): Promise<{ ok: boolean; message: string; claim_url?: string; expires_at?: string; claimed_by?: string }> {
   const r = await api.newClaimLink();
   if (r.ok && r.data?.claim_url) {
     const rec: TemporaryRecord = { ...temporaryRecord(env, apiKey), database: r.data.database ?? "", expires_at: r.data.expires_at, claim_url: r.data.claim_url };
     saveTemporary(env, apiKey, rec);
-    const lines = describeTemporary({ state: "live", record: rec, delete_if_empty_at: r.data.delete_if_empty_at });
+    const lines = describeTemporary({ state: "live", record: rec, delete_if_empty_at: r.data.delete_if_empty_at }, viaAgent);
     return { ok: true, message: [...lines, "Links made before this one no longer work."].join("\n"), claim_url: rec.claim_url, expires_at: rec.expires_at };
   }
   if (r.ok) return { ok: false, message: "HydraDB sent no link. Run the command again." };
@@ -193,7 +197,7 @@ export async function newClaimLink(api: HydraApi, env: Env, apiKey: string): Pro
     const rec: TemporaryRecord = { database: "", ...temporaryRecord(env, apiKey), claimed_by };
     delete rec.claim_url;
     saveTemporary(env, apiKey, rec);
-    return { ok: true, message: describeTemporary({ state: "claimed", record: rec })[0]!, claimed_by };
+    return { ok: true, message: describeTemporary({ state: "claimed", record: rec }, viaAgent)[0]!, claimed_by };
   }
   if (r.error.code === "NOT_A_TEMPORARY_DATABASE") return { ok: false, message: "This folder's database isn't temporary: it already belongs to a workspace, so there is nothing to claim." };
   if (r.error.status === 404) return { ok: false, message: "This HydraDB server has no temporary databases, so there is nothing to claim." };

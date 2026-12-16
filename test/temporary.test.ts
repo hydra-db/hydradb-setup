@@ -93,7 +93,7 @@ test("not signed in, run by an agent: it gets the question and both commands, an
   assert.equal(ff.creates(), 0);
   assert.deepEqual(fs.readdirSync(s.dir), []);
   const human = await cli(s, start, server().fn);
-  assert.match(human.err, /If nobody can answer, run: npx .*--temporary/);
+  assert.match(human.err, /When nobody can answer, a temporary database is the way on: npx .*--temporary/);
 });
 
 test("a folder name with a quote or a space survives in the suggested command", async (t) => {
@@ -129,7 +129,7 @@ test("--temporary: key in the env file, link outside the project, both private, 
   const obj = JSON.parse(r.out);
   assert.equal(obj.temporary.status, "created");
   assert.equal(obj.temporary.claim_url, LINK);
-  assert.match(obj.temporary.tell_user.join("\n"), /30 days left[\s\S]*claim#link-one[\s\S]*Keep it private/);
+  assert.match(obj.temporary.tell_user.join("\n"), /30 days left[\s\S]*claim#link-one[\s\S]*This link is for your user: show it to them now/);
 });
 
 test("the human output names the deadline, the link and what the server includes", async (t) => {
@@ -137,7 +137,7 @@ test("the human output names the deadline, the link and what the server includes
   const r = await cli(s, [...start, "--temporary"], server().fn);
   assert.match(r.out, /✓ Temporary database created: support-bot/);
   assert.match(r.out, /HYDRADB_API_KEY in \.env\.local: the temporary database's key \(not displayed\)/);
-  assert.match(r.out, /Anyone with this link can claim it\. Keep it private/);
+  assert.match(r.out, /This link is for your user: show it to them now\. Anyone who has it can claim the database, so it doesn't belong in code/);
   assert.match(r.out, /Included: \$25\.00 of usage, 200 searches a day \(20 in thinking mode\)/);
 });
 
@@ -616,7 +616,7 @@ test("a deleted one says whether it was empty", () => {
 });
 
 test("a missing deadline, or one that has passed, doesn't break the words", () => {
-  assert.match(describeTemporary({ state: "live", record: { database: "d" } })[0]!, /deleted at its deadline/);
-  assert.equal(describeTemporary({ state: "unknown", record: { database: "d", expires_at: inDays(-2), claim_url: LINK } }).length, 1, "no link to a deleted database");
-  assert.deepEqual(describeTemporary({ state: "none" }), []);
+  assert.match(describeTemporary({ state: "live", record: { database: "d" } }, true)[0]!, /deleted at its deadline/);
+  assert.equal(describeTemporary({ state: "unknown", record: { database: "d", expires_at: inDays(-2), claim_url: LINK } }, true).length, 1, "no link to a deleted database");
+  assert.deepEqual(describeTemporary({ state: "none" }, true), []);
 });

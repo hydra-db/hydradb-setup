@@ -209,7 +209,7 @@ async function initOnce(o: InitOptions): Promise<InitResult> {
   // A temporary database this folder used, and won't use any more.
   const dropped = mode !== "folder" && (temporary.state === "expired" || !!temporary.record) ? temporary : undefined;
   if (dropped && dropped.state !== "expired" && dropped.record) {
-    warnings.push(...describeTemporary(dropped).map((line, i) => (i ? line : `This folder no longer uses ${dropped.record!.database}. ${line}`)));
+    warnings.push(...describeTemporary(dropped, !o.ask).map((line, i) => (i ? line : `This folder no longer uses ${dropped.record!.database}. ${line}`)));
   }
 
   // A database or collection the folder already uses must agree with the
@@ -454,8 +454,8 @@ async function initOnce(o: InitOptions): Promise<InitResult> {
     warnings,
     next_steps: [
       ...(pl?.nextSteps ?? []),
-      ...(offer ? ["For a throwaway database here instead of your account's, run init with --temporary --force."] : []),
-      "Run `npx -y @hydradb/setup@latest doctor` to store and recall a first memory.",
+      ...(offer ? ["`init --temporary --force` makes a throwaway database here instead of your account's."] : []),
+      "`npx -y @hydradb/setup@latest doctor` checks the setup: it stores a test memory and finds it again.",
     ],
     restart: pl?.restart,
     tooling: pl?.tooling,
@@ -472,7 +472,7 @@ async function initOnce(o: InitOptions): Promise<InitResult> {
             claim_url: temporary.record?.claim_url,
             claimed_by: temporary.record?.claimed_by,
             limits: created?.limits,
-            tell_user: describeTemporary(temporary),
+            tell_user: describeTemporary(temporary, !o.ask),
           } as const,
         }
       : {}),
@@ -512,7 +512,7 @@ export function formatInit(r: InitResult, workspaceName?: string): string {
     for (const c of other) out.push(`${ICON[c.action]} ${c.path ?? c.command ?? ""}${c.note ? `${c.path || c.command ? ": " : ""}${c.note}` : ""}`);
   }
   if (r.next_steps.length) {
-    out.push("", "Next:");
+    out.push("", "What is left:");
     for (const s of r.next_steps) out.push(`- ${s}`);
   }
   out.push("", "Your other plugins, MCP servers and settings are unchanged.");

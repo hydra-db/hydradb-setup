@@ -23,7 +23,7 @@ import { describeTemporary, lookUpTemporary, newClaimLink, temporaryRecord } fro
 import { RealRunner, type Runner } from "./runner";
 import { HydraApi, type FetchFn } from "./api";
 
-export const VERSION = "0.2.0";
+export const VERSION = "0.2.1";
 
 type Flags = Record<string, string | boolean>;
 
@@ -193,6 +193,9 @@ export async function run(argv: string[], io: Io): Promise<number> {
     return login({ ...o, startWaiter: o.interactive ? undefined : () => spawnWaiter(io.env) });
   };
 
+  // With no terminal, or with --json, an agent reads the output before the person does.
+  const viaAgent = !io.isTTY || json;
+
   try {
     switch (cmd) {
       case "login": {
@@ -241,7 +244,7 @@ export async function run(argv: string[], io: Io): Promise<number> {
         return 0;
       }
       case "doctor": {
-        const r = await runDoctor({ dir, env: io.env, fetchFn: io.fetchFn, baseFlag: str(flags["base-url"]) });
+        const r = await runDoctor({ dir, env: io.env, fetchFn: io.fetchFn, baseFlag: str(flags["base-url"]), viaAgent });
         emit(formatDoctor(r), r);
         return r.ok ? 0 : 1;
       }
@@ -253,7 +256,7 @@ export async function run(argv: string[], io: Io): Promise<number> {
         // Only for a key this computer knows as a temporary one: status stays offline otherwise.
         const known = temporaryRecord(io.env, c.apiKey);
         const temp = known && !known.claimed_by ? await lookUpTemporary(new HydraApi(c.baseUrl, c.apiKey!, io.fetchFn), io.env, c.apiKey!) : undefined;
-        const tempLines = !temp ? [] : temp.state === "expired" ? ["This database was temporary, and it was deleted because nobody claimed it. Run init again for a new start."] : describeTemporary(temp);
+        const tempLines = !temp ? [] : temp.state === "expired" ? ["This database was temporary, and it was deleted because nobody claimed it. Run init again for a new start."] : describeTemporary(temp, viaAgent);
         const obj = {
           ok: true,
           signed_in: !!lg,
@@ -287,7 +290,7 @@ export async function run(argv: string[], io: Io): Promise<number> {
       case "claim": {
         const c = resolveCreds(dir, io.env, str(flags["base-url"]));
         if (!c.apiKey || c.from.apiKey === "login") return fail("This folder has no HydraDB key of its own, so there is nothing to claim. Run claim in the folder with the temporary database.");
-        const r = await newClaimLink(new HydraApi(c.baseUrl, c.apiKey, io.fetchFn), io.env, c.apiKey);
+        const r = await newClaimLink(new HydraApi(c.baseUrl, c.apiKey, io.fetchFn), io.env, c.apiKey, viaAgent);
         if (!r.ok) return fail(r.message);
         emit(r.message, r);
         return 0;
@@ -368,13 +371,13 @@ export async function run(argv: string[], io: Io): Promise<number> {
   } catch (err) {
     if (err instanceof LoginPending) {
       const { link, user_code, expires_at } = err.request;
-      const next = "Show the user the link and the code. Then run the same login command again: it waits for their approval and finishes the sign-in.";
+      const next = "The link and the code are for the user, who can approve on any device. The same login command, run again, waits for their approval and finishes the sign-in.";
       if (json) io.out(JSON.stringify({ ok: false, pending: true, link, code: user_code, expires_at: new Date(expires_at).toISOString(), next }, null, 2) + "\n");
       else io.err(`Not approved yet. ${next}\n`);
       return EXIT_PENDING;
     }
     if (err instanceof WindowPending) {
-      const next = "Ask the user to approve in the browser window that is open. Then run the same login command again: it finishes the sign-in without opening another window. Only if no window appeared, run it with --no-browser for a link and a code.";
+      const next = "A browser window is open for the user to approve in. The same login command, run again after that, finishes the sign-in without opening another window. If no window appeared, --no-browser gives a link and a code instead.";
       if (json) io.out(JSON.stringify({ ok: false, pending: true, next }, null, 2) + "\n");
       else io.err(`Not approved yet. ${next}\n`);
       return EXIT_PENDING;
@@ -383,7 +386,7 @@ export async function run(argv: string[], io: Io): Promise<number> {
       const again = ["npx -y @hydradb/setup@latest", ...argv.map(shellArg)].join(" ");
       const commands = { temporary: [`${again} --temporary`], account: ["npx -y @hydradb/setup@latest login", again] };
       const options = choiceOrder(err).map((id, i) => ({ ...CHOICES[id], recommended: i === 0, commands: commands[id] }));
-      const next = `If the user is there, ask them this one question and run the command for their answer. If nobody can answer, run: ${commands.temporary[0]}`;
+      const next = `The choice is the user's, and each answer has its command above. When nobody can answer, a temporary database is the way on: ${commands.temporary[0]}`;
       if (json) io.out(JSON.stringify({ ok: false, choose: true, question: err.message, options, if_nobody_answers: commands.temporary[0], next }, null, 2) + "\n");
       else {
         io.err([err.message, "", ...options.flatMap((o, i) => [`  ${i + 1}. ${o.label}${o.recommended ? "  (recommended)" : ""}`, `     ${o.description}`, ...o.commands.map((c) => `     $ ${c}`)]), "", next, ""].join("\n"));
