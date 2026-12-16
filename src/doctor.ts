@@ -5,6 +5,7 @@
 import { BILLING_CODES, explainError, HydraApi, type FetchFn } from "./api";
 import { maskKey, type Env } from "./config";
 import { resolveCreds } from "./creds";
+import { describeTemporary, lookUpTemporary } from "./temporary";
 
 export type Check = { name: string; ok: boolean; detail: string };
 export type DoctorResult = { ok: boolean; checks: Check[]; round_trip_ms?: number };
@@ -19,6 +20,8 @@ export async function runDoctor(o: {
   baseFlag?: string;
   sleep?: (ms: number) => Promise<void>;
   indexTimeoutMs?: number;
+  /** How long a database that was just made gets to become ready. */
+  readyTimeoutMs?: number;
   now?: () => number;
 }): Promise<DoctorResult> {
   const sleep = o.sleep ?? ((ms) => new Promise((r) => setTimeout(r, ms)));
@@ -48,7 +51,18 @@ export async function runDoctor(o: {
   }
   checks.push({ name: "key", ok: true, detail: `valid (${maskKey(c.apiKey)}, from ${c.from.apiKey})` });
 
-  const st = await api.databaseStatus(c.database);
+  if (c.from.apiKey !== "login") {
+    const lines = describeTemporary(await lookUpTemporary(api, o.env, c.apiKey));
+    if (lines.length) checks.push({ name: "owner", ok: true, detail: lines.join("\n  ") });
+  }
+
+  // `init` sends people here right after it made a database, so give it a moment.
+  const readyBy = now() + (o.readyTimeoutMs ?? 60_000);
+  let st = await api.databaseStatus(c.database);
+  while (st.ok && !st.data?.infra?.ready_for_ingestion && now() < readyBy) {
+    await sleep(2000);
+    st = await api.databaseStatus(c.database);
+  }
   if (!st.ok) {
     checks.push({ name: "database", ok: false, detail: `${c.database}: ${st.error.explain}` });
     return done(false);

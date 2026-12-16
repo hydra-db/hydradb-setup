@@ -9,10 +9,14 @@
  *   POST /query            (JSON)           data.chunks
  *   POST /cli/keys         (JSON)           a per-folder key, with the CLI login key
  *   DELETE /cli/keys/{id}                   revoke one of those, or the login key
+ *   POST /temporary-databases   (no key)    a database without an account
+ *   GET  /temporary-databases/current       how that database stands
+ *   POST /temporary-databases/claim-link    a new link for a person to claim it
  *
  * Every response is an envelope: read `data`, errors in `error.code`.
  */
 import { BILLING_URL } from "./config";
+import type { CreatedTemporary, CurrentTemporary } from "./temporary";
 
 export type FetchFn = (url: string, init?: RequestInit) => Promise<Response>;
 
@@ -22,11 +26,13 @@ export type ApiError = {
   message: string;
   /** Plain-language explanation for a person. */
   explain: string;
+  /** The server's own fields about the refusal. */
+  details?: Record<string, unknown>;
 };
 
 export type ApiResult<T> = { ok: true; status: number; data: T } | { ok: false; error: ApiError };
 
-export const USER_AGENT = "hydradb-cli/0.1.3";
+export const USER_AGENT = "hydradb-cli/0.2.0";
 
 export class HydraApi {
   constructor(
@@ -38,7 +44,7 @@ export class HydraApi {
 
   private headers(extra: Record<string, string> = {}): Record<string, string> {
     return {
-      Authorization: `Bearer ${this.apiKey}`,
+      ...(this.apiKey ? { Authorization: `Bearer ${this.apiKey}` } : {}),
       "API-Version": "2",
       "User-Agent": USER_AGENT,
       ...this.extraHeaders,
@@ -90,6 +96,19 @@ export class HydraApi {
   /** Revoke a project key this login made, or the login key itself (DELETE /cli/keys/{id}). */
   revokeKey(apiKeyId: string) {
     return this.request<unknown>("DELETE", `/cli/keys/${encodeURIComponent(apiKeyId)}`);
+  }
+
+  /** Never repeated by itself: a create whose answer was lost may have been done. */
+  createTemporary(body: { agent?: string; database?: string }) {
+    return this.request<CreatedTemporary>("POST", "/temporary-databases", { json: body });
+  }
+
+  currentTemporary() {
+    return this.request<CurrentTemporary>("GET", "/temporary-databases/current");
+  }
+
+  newClaimLink() {
+    return this.request<{ database?: string; claim_url?: string; expires_at?: string; delete_if_empty_at?: string }>("POST", "/temporary-databases/claim-link");
   }
 
   listDatabases() {
@@ -157,6 +176,8 @@ export function localResetTime(raw: string | undefined): string | undefined {
 /** Billing refusals: sent as HTTP 402, or per item inside a 200 ingest reply. */
 export const BILLING_CODES = ["PLAN_LIMITED", "DAILY_LIMIT", "DAILY_READ_LIMIT", "FREE_PLAN_DEPRECATED"] as const;
 
+const CLAIM_FIRST = "A person can claim it: `npx -y @hydradb/setup@latest claim` gives the link.";
+
 /** Turn an error response into words a person (or their agent) can act on. */
 export function explainError(status: number, body: unknown, raw = ""): ApiError {
   const b = (body && typeof body === "object" ? body : {}) as ErrorBody;
@@ -169,7 +190,15 @@ export function explainError(status: number, body: unknown, raw = ""): ApiError 
   const upgradeUrl = str(detail.upgrade_url) ?? str(errObj?.details?.upgrade_url);
   const link = upgradeUrl || BILLING_URL;
   let explain: string;
-  if (status === 401) explain = "The API key was refused. It may have been revoked: run `npx -y @hydradb/setup@latest login` again.";
+  if (code === "TEMPORARY_DATABASE_EXPIRED")
+    explain =
+      `This database was temporary, and it was deleted because ${detail.deleted_empty === true ? "nothing was added to it and " : ""}nobody claimed it. Your own files were not touched. Run \`npx -y @hydradb/setup@latest init\` again for a new one, or run \`npx -y @hydradb/setup@latest login\` first to use your HydraDB account.`;
+  else if (detail.temporary === true && code === "PLAN_LIMITED")
+    explain = `This temporary database has used its included usage. Searching still works, with a small daily limit; adding content doesn't. To add more, a person claims it and adds a plan: \`npx -y @hydradb/setup@latest claim\` gives the link.`;
+  else if (detail.temporary === true && (code === "DAILY_READ_LIMIT" || code === "DAILY_LIMIT"))
+    explain = `This temporary database has used today's limit. It resets at ${localResetTime(str(detail.resets_at)) ?? "midnight UTC"}. ${CLAIM_FIRST}`;
+  else if (code === "CLAIM_REQUIRED") explain = `That needs an owner, and nobody owns this temporary database yet. ${CLAIM_FIRST}`;
+  else if (status === 401) explain = "The API key was refused. It may have been revoked: run `npx -y @hydradb/setup@latest login` again.";
   else if (status === 403) explain = "This key is not allowed to do that in this workspace (for example a read-only member's key).";
   else if (status === 402 && code === "PLAN_LIMITED") explain = planLimitedMessage(upgradeUrl);
   else if (status === 402 && (code === "DAILY_READ_LIMIT" || code === "DAILY_LIMIT")) {
@@ -186,5 +215,5 @@ export function explainError(status: number, body: unknown, raw = ""): ApiError 
   else if (status === 429) explain = "Too many requests right now. Wait a minute and try again.";
   else if (status >= 500) explain = "HydraDB had a problem on its side. Try again in a minute.";
   else explain = message;
-  return { status, code, message, explain };
+  return { status, code, message, explain, details: detail };
 }

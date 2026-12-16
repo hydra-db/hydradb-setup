@@ -20,11 +20,12 @@ import path from "node:path";
 import { HydraApi, type FetchFn } from "./api";
 import { forgetProjectKey, signInBase, keyIdOf, readLogin, signIns, type Env } from "./config";
 import { readText, writeAtomic } from "./fsutil";
+import { temporaryRecord } from "./temporary";
 import { parseDotenv, removeEnvVar } from "./project";
 
 export type UnlinkResult = {
   ok: boolean;
-  /** "revoked" | "already-revoked" | "login-key-removed" | "no-key" | "refused" | "not-signed-in" */
+  /** "revoked" | "already-revoked" | "login-key-removed" | "no-key" | "temporary" | "refused" | "not-signed-in" */
   outcome: string;
   env_file?: string;
   label?: string;
@@ -62,6 +63,15 @@ export async function runUnlink(o: { dir: string; env: Env; fetchFn: FetchFn; ba
     return { ok: true, outcome: "no-key", message: "This folder has no HydraDB key in .env.local or .env. Nothing to unlink." };
   }
   const file = path.join(o.dir, found.name);
+  const temporary = temporaryRecord(o.env, found.key);
+  if (temporary && !temporary.claimed_by) {
+    return {
+      ok: false,
+      outcome: "temporary",
+      env_file: found.name,
+      message: `This folder uses the temporary database ${temporary.database}. No sign-in made its key, so there is nothing to revoke: the key stops working when the database is deleted, unless someone claims it first. Nothing changed. To use another database here, run init with --temporary --force or --account.`,
+    };
+  }
   const lg = readLogin(o.env);
   if (!lg) {
     return {
