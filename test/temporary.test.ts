@@ -164,7 +164,7 @@ test("a computer names itself when it asks for one, always the same way, and now
   const file = path.join(s.env.HYDRADB_CONFIG_DIR!, "device");
   if (process.platform !== "win32") assert.equal(fs.statSync(file).mode & 0o777, 0o600);
   fs.writeFileSync(file, "not an id\n");
-  assert.match(deviceId(s.env)!, /^[0-9a-f]{32}$/, "a damaged file is replaced");
+  assert.equal(deviceId(s.env), undefined, "a damaged file never becomes an id");
 });
 
 test("every agent id gets a setup that needs no account", async (t) => {

@@ -65,7 +65,8 @@ export function configFile(env: Env): string {
  * This computer's id for the daily limit on temporary databases: random, made
  * once, kept in ~/.hydradb. Not the MAC address or the machine id: cloud agents
  * started from one image share those, and would use up each other's limit.
- * Undefined when it can't be kept: an id that changes each time means nothing.
+ * Undefined when it can't be kept, or the file was damaged: the request then goes
+ * out without one.
  */
 export function deviceId(env: Env): string | undefined {
   const file = path.join(configDir(env), "device");
@@ -74,21 +75,17 @@ export function deviceId(env: Env): string | undefined {
     return id && /^[A-Za-z0-9_-]{16,128}$/.test(id) ? id : undefined;
   };
   try {
-    const kept = read();
-    if (kept) return kept;
-    fs.mkdirSync(configDir(env), { recursive: true, mode: 0o700 });
-    // Two first runs at once must agree, so the first complete file wins: a link
-    // never replaces one that is there.
-    const tmp = `${file}.${crypto.randomBytes(6).toString("hex")}.tmp`;
-    writeAtomic(tmp, `${crypto.randomBytes(16).toString("hex")}\n`, 0o600);
-    try {
-      if (fs.existsSync(file) && !read()) fs.rmSync(file, { force: true }); // damaged
-      fs.linkSync(tmp, file);
-    } catch (e) {
-      if ((e as NodeJS.ErrnoException).code !== "EEXIST") fs.copyFileSync(tmp, file, fs.constants.COPYFILE_EXCL); // no hard links here
-    } finally {
-      fs.rmSync(tmp, { force: true });
+    if (!fs.existsSync(file)) {
+      fs.mkdirSync(configDir(env), { recursive: true, mode: 0o700 });
+      try {
+        // "wx" never replaces a file, so first runs at the same time keep one id.
+        fs.writeFileSync(file, `${crypto.randomBytes(16).toString("hex")}\n`, { flag: "wx", mode: 0o600 });
+      } catch (e) {
+        if ((e as NodeJS.ErrnoException).code !== "EEXIST") throw e;
+      }
     }
+    // The other run may still be writing its one line.
+    for (let i = 0; i < 20 && !read(); i++) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10);
     return read();
   } catch {
     return undefined;
