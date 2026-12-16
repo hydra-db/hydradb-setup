@@ -90,8 +90,18 @@ test("doctor: unknown database (404) and a database still provisioning", async (
   const s = sandbox(); t.after(s.cleanup);
   const r404 = await runDoctor({ dir: s.dir, env: env(s), fetchFn: happy({ "GET /databases/status": () => ({ status: 404, body: { error: { code: "NOT_FOUND" } } }) }).fn });
   assert.match(r404.checks[1]!.detail, /Not found/);
-  const prov = await runDoctor({ dir: s.dir, env: env(s), fetchFn: happy({ "GET /databases/status": () => ok({ infra: { ready_for_ingestion: false } }) }).fn });
+  let clock = 0;
+  const prov = await runDoctor({ dir: s.dir, env: env(s), fetchFn: happy({ "GET /databases/status": () => ok({ infra: { ready_for_ingestion: false } }) }).fn, sleep: async (ms) => { clock += ms; }, now: () => clock });
   assert.match(prov.checks[1]!.detail, /still being created/);
+  assert.equal(clock, 60_000, "it waited a minute first");
+});
+
+test("doctor: a database that becomes ready while it waits is fine", async (t) => {
+  const s = sandbox(); t.after(s.cleanup);
+  let asked = 0;
+  const r = await runDoctor({ dir: s.dir, env: env(s), fetchFn: happy({ "GET /databases/status": () => ok({ infra: { ready_for_ingestion: ++asked > 2 } }) }).fn, sleep: async () => undefined });
+  assert.equal(r.ok, true, JSON.stringify(r.checks));
+  assert.equal(asked, 3);
 });
 
 test("doctor: no key at all", async (t) => {

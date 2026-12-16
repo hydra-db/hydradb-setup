@@ -4,6 +4,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { run } from "../src/cli";
 import { writeLogin } from "../src/config";
+import { resolveCreds } from "../src/creds";
 import { FakeRunner, RealRunner, type Runner } from "../src/runner";
 import { describeTemporary } from "../src/temporary";
 import { sandbox, fakeFetch, read, write, KEY } from "./helpers";
@@ -145,7 +146,8 @@ test("every agent id gets a setup that needs no account", async (t) => {
     const r = await cli(s, ["init", "-y", "--agent", agent, "--temporary"], server().fn, { runner: new FakeRunner(["gemini"]) });
     assert.equal(r.code, 0, r.all);
     const files = [s.dir, s.home].flatMap((d) => fs.readdirSync(d, { recursive: true, withFileTypes: true })).filter((f) => f.isFile() && /mcp|config\.toml|settings/.test(f.name));
-    for (const f of files) assert.ok(!read(path.join(f.parentPath, f.name)).includes("https://mcp.hydradb.com"), `${agent}: ${f.name} needs an account`);
+    // A server that is switched off needs nothing.
+    for (const f of files) assert.ok(!read(path.join(f.parentPath, f.name)).replace(/url = .*\nenabled = false/, "").includes("https://mcp.hydradb.com"), `${agent}: ${f.name} needs an account`);
     if (agent !== "copilot-agent") assert.doesNotMatch(r.out, /Authenticate|approve/i, agent);
   }
 });
@@ -250,6 +252,48 @@ test("a key already in the environment is used, not passed over for a new databa
   const r = await cli(s, start, server().fn);
   assert.equal(r.code, 1);
   assert.match(r.err, /--key-from-env/);
+});
+
+test("an exported key or database that would win over the temporary one stops it, with nothing made", async (t) => {
+  const s = sandbox(); t.after(s.cleanup);
+  for (const [k, v, why] of [["HYDRADB_API_KEY", KEY, /unset HYDRADB_API_KEY/], ["HYDRADB_DATABASE", "other-db", /HYDRADB_DATABASE=other-db.*unset HYDRADB_DATABASE/]] as const) {
+    s.env[k] = v;
+    const ff = server();
+    const r = await cli(s, [...start, "--temporary"], ff.fn);
+    assert.equal(r.code, 1, k);
+    assert.match(r.err, why);
+    assert.equal(ff.creates(), 0);
+    assert.deepEqual(fs.readdirSync(s.dir), []);
+    delete s.env[k];
+  }
+});
+
+test("run again with another key exported: refused; the folder's own key exported is fine", async (t) => {
+  const s = await withTemporary(t);
+  s.env.HYDRADB_API_KEY = KEY;
+  const other = await cli(s, start, server().fn);
+  assert.equal(other.code, 1);
+  assert.match(other.err, /used before any key in \.env\.local/);
+  s.env.HYDRADB_API_KEY = TKEY;
+  assert.equal((await cli(s, start, server().fn)).code, 0);
+});
+
+test("the folder names another server: the database is made there, where its key will be sent", async (t) => {
+  for (const where of ["env file", "login"]) {
+    const s = sandbox(); t.after(s.cleanup);
+    if (where === "env file") write(path.join(s.dir, ".env.local"), "HYDRADB_BASE_URL=https://staging.example\n");
+    else writeLogin(s.env, { version: 1, api_key: KEY, api_key_source: "cli", base_url: "https://staging.example", dashboard_url: "https://d.example", created_at: "x" });
+    const ff = server();
+    const r = await cli(s, [...start, "--temporary"], ff.fn);
+    assert.equal(r.code, 0, r.all);
+    assert.deepEqual([...new Set(ff.calls.map((c) => new URL(c.url).origin))], ["https://staging.example"], where);
+    assert.equal(resolveCreds(s.dir, s.env).baseUrl, "https://staging.example");
+  }
+  const s = sandbox(); t.after(s.cleanup);
+  write(path.join(s.dir, ".env.local"), "HYDRADB_BASE_URL=https://staging.example\n");
+  const asked = server();
+  assert.equal((await cli(s, start, asked.fn)).code, 2);
+  assert.ok(asked.calls.every((c) => new URL(c.url).origin === "https://staging.example"), "asked another server whether it has any");
 });
 
 test("signed in: uses that account, says which, and mentions the throwaway one only where there is one", async (t) => {
@@ -373,6 +417,46 @@ test("expired, then signed in: the account's database and key, not the old name"
   assert.equal(JSON.parse(read(path.join(s.dir, ".hydradb"))).workspace_id, "ws1");
 });
 
+test("expired, then the account: the old name in a file read first stops it, with nothing changed", async (t) => {
+  const s = sandbox(); t.after(s.cleanup);
+  signIn(s);
+  write(path.join(s.dir, ".env"), `HYDRADB_API_KEY=${TKEY}\n`);
+  write(path.join(s.dir, ".env.local"), "HYDRADB_DATABASE=support-bot\n");
+  const gone = () => server({ current: refusal(401, "TEMPORARY_DATABASE_EXPIRED") }).fn;
+  const r = await cli(s, ["init", "-y", "--agent", "codex", "--account"], gone());
+  assert.equal(r.code, 1);
+  assert.match(r.err, /\.env\.local still sets HYDRADB_DATABASE=support-bot/);
+  assert.equal(read(path.join(s.dir, ".env")), `HYDRADB_API_KEY=${TKEY}\n`);
+  write(path.join(s.dir, ".env.local"), "");
+  assert.equal((await cli(s, ["init", "-y", "--agent", "codex", "--account"], gone())).code, 0);
+  assert.equal(resolveCreds(s.dir, s.env).database, "db1");
+});
+
+test("Codex: the account's server is off in a temporary folder, and on again once the folder moves to the account", async (t) => {
+  const s = sandbox(); t.after(s.cleanup);
+  const local = path.join(s.dir, ".codex", "config.toml");
+  write(path.join(s.home, ".codex", "config.toml"), '[mcp_servers.hydradb]\nurl = "https://mcp.hydradb.com"\n');
+  write(local, 'model = "x"\n');
+  assert.equal((await cli(s, [...start, "--temporary"], server().fn)).code, 0);
+  assert.match(read(local), /\[mcp_servers\.hydradb\]\n#.*\nurl = "https:\/\/mcp\.hydradb\.com"\nenabled = false/);
+  assert.match(read(path.join(s.dir, "AGENTS.md")), /use the `hydradb-temporary` server/);
+  assert.equal(read(path.join(s.home, ".codex", "config.toml")), '[mcp_servers.hydradb]\nurl = "https://mcp.hydradb.com"\n', "other projects keep it");
+  signIn(s);
+  const r = await cli(s, ["init", "-y", "--agent", "codex", "--account"], server().fn);
+  assert.equal(r.code, 0, r.all);
+  assert.equal(read(local), 'model = "x"\n');
+  assert.doesNotMatch(read(path.join(s.dir, "AGENTS.md")), /hydradb-temporary/);
+});
+
+test("Codex: a hydradb server the person made with a command is left alone, because a url would stop Codex from starting", async (t) => {
+  const s = sandbox(); t.after(s.cleanup);
+  write(path.join(s.home, ".codex", "config.toml"), '[mcp_servers.hydradb]\ncommand = "mine"\n');
+  assert.equal((await cli(s, [...start, "--temporary"], server().fn)).code, 0);
+  const toml = read(path.join(s.dir, ".codex", "config.toml"));
+  assert.match(toml, /hydradb-temporary/);
+  assert.doesNotMatch(toml, /\[mcp_servers\.hydradb\]/);
+});
+
 test("signed in with a live temporary database here: kept, until --account moves the folder and passes the link on", async (t) => {
   const s = await withTemporary(t);
   signIn(s);
@@ -425,6 +509,20 @@ test("claim: a new link each time, remembered in place of the old; nothing to cl
   const ff = server();
   assert.equal((await cli(other, ["claim"], ff.fn)).code, 1);
   assert.equal(ff.calls.length, 0);
+});
+
+test("claim: already claimed is final, even when the owner's name can't be fetched", async (t) => {
+  for (const [detail, who] of [[{}, "its new owner"], [{ claimed_by: "a***@example.com" }, "a***@example.com"]] as const) {
+    const s = await withTemporary(t);
+    const r = await cli(s, ["claim"], server({ link: refusal(409, "TEMPORARY_DATABASE_CLAIMED", detail), current: refusal(503, "SERVICE_UNAVAILABLE") }).fn);
+    assert.equal(r.code, 0, r.all);
+    assert.ok(r.out.includes(`now belongs to ${who}. It no longer expires`), r.out);
+    assert.doesNotMatch(r.out, /deleted|claim#/);
+    const rec = Object.values(records(s))[0]!;
+    assert.deepEqual([rec.claimed_by, rec.claim_url], [who, undefined]);
+    const later = await cli(s, ["status"], server({ current: refusal(503, "SERVICE_UNAVAILABLE") }).fn);
+    assert.doesNotMatch(later.out, /unless someone claims it/);
+  }
 });
 
 test("claim works in a folder whose record was lost: the key is enough", async (t) => {

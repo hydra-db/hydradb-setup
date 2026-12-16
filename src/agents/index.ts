@@ -34,6 +34,7 @@
  *                https://docs.github.com/en/copilot/how-tos/copilot-cli/customize-copilot/add-mcp-servers
  *   cloud agents (--key-from-env): no browser to approve in.
  */
+import fs from "node:fs";
 import path from "node:path";
 import { child, editJsonFile, exists, JsonEditError, readText, upsertMarkedBlock, writeIfChanged, eolOf, type Action, type Change } from "../fsutil";
 import type { Runner } from "../runner";
@@ -79,6 +80,8 @@ export type Step =
   | { kind: "file"; file: string; note: string; content: string; mode?: number }
   | { kind: "block"; file: string; note: string; body: string }
   | { kind: "toml-table"; file: string; note: string; header: string; body: string }
+  /** Take out a table this tool added, if nobody changed it since. */
+  | { kind: "toml-remove"; file: string; note: string; header: string; body: string }
   | { kind: "only-if-exists"; file: string; step: Step }
   | { kind: "if-binary"; bin: string; step: Step }
   | { kind: "command"; bin: string; args: string[]; note: string; done?: () => boolean; fallback: Step[]; missingNote?: string };
@@ -95,6 +98,14 @@ export type Plan = {
 };
 
 const HOSTED_JSON_SNIPPET = JSON.stringify({ mcpServers: { hydradb: { url: HOSTED_MCP_URL } } }, null, 2);
+/**
+ * What a temporary database's folder adds to its own .codex/config.toml. Codex
+ * merges that file with ~/.codex/config.toml and refuses to start when one
+ * server has both a url and a command, so the launcher has its own name, and
+ * the hosted server, which works on a signed-in account, is switched off here.
+ */
+const CODEX_LAUNCHER = { header: "[mcp_servers.hydradb-temporary]", body: `command = "${LAUNCHER.command}"\nargs = ${JSON.stringify(LAUNCHER.args)}` };
+const CODEX_HOSTED_OFF = { header: "[mcp_servers.hydradb]", body: `# Works on a signed-in account, not on this folder's database.\nurl = "${HOSTED_MCP_URL}"\nenabled = false` };
 const LAUNCHER_JSON_SNIPPET = JSON.stringify({ mcpServers: { hydradb: { ...LAUNCHER } } }, null, 2);
 const APPROVE = "The first time your agent uses HydraDB it opens your browser to approve it (no key to copy).";
 
@@ -115,7 +126,13 @@ const inWorkspace = () => launcher("--dir", "${workspaceFolder}");
 export function plan(agent: AgentId, ctx: InstallContext): Plan {
   const p = (...parts: string[]) => path.join(ctx.dir, ...parts);
   const h = (...parts: string[]) => path.join(ctx.home, ...parts);
-  const note = projectNote(ctx.database, ctx.temporary === "live");
+  const other =
+    agent === "codex" && ctx.temporary
+      ? "MCP tools: use the `hydradb-temporary` server. A server named `hydradb` works on a signed-in account, not on this database."
+      : agent === "windsurf" && ctx.temporary === "live"
+        ? "Don't use a `hydradb` MCP server here: it works on a signed-in account, not on this database."
+        : "";
+  const note = projectNote(ctx.database, ctx.temporary === "live", other);
   /** The hosted server, or the launcher in a temporary database's folder. */
   const mcp = (file: string, container: string, hostedNote: string, hosted: Record<string, unknown>, local: Record<string, unknown>): Step => ({
     kind: "json",
@@ -181,13 +198,18 @@ export function plan(agent: AgentId, ctx: InstallContext): Plan {
       const toml = h(".codex", "config.toml");
       const steps: Step[] = [{ kind: "block", file: p("AGENTS.md"), note: "HydraDB section", body: note }];
       if (!ctx.keyFromEnv) {
-        steps.unshift(
-          // In the project, not in ~/.codex: the launcher is for this folder's key.
-          // Under a name of its own: Codex merges the two files, and refuses to
-          // start when one "hydradb" has both a url and a command.
-          ctx.temporary
-            ? { kind: "toml-table", file: p(".codex", "config.toml"), note: "added [mcp_servers.hydradb-temporary] (launcher; no key in it)", header: "[mcp_servers.hydradb-temporary]", body: `command = "${LAUNCHER.command}"\nargs = ${JSON.stringify(LAUNCHER.args)}` }
-            : {
+        const local = p(".codex", "config.toml");
+        // A "hydradb" the person made themselves, with a command: a url here would break it.
+        const ownServer = /^\s*command\s*=/m.test(tomlTable(readText(toml) ?? "", "[mcp_servers.hydradb]")?.body ?? "");
+        const servers: Step[] = ctx.temporary
+          ? [
+              { kind: "toml-table", file: local, note: "added [mcp_servers.hydradb-temporary] (launcher; no key in it)", ...CODEX_LAUNCHER },
+              ...(ownServer ? [] : [{ kind: "toml-table", file: local, note: "switched the account's MCP server hydradb off in this folder", ...CODEX_HOSTED_OFF } as const]),
+            ]
+          : [
+              { kind: "toml-remove", file: local, note: "removed [mcp_servers.hydradb-temporary]", ...CODEX_LAUNCHER },
+              { kind: "toml-remove", file: local, note: "the MCP server hydradb is on again in this folder", ...CODEX_HOSTED_OFF },
+              {
                 kind: "command",
                 bin: "codex",
                 args: ["mcp", "add", "hydradb", "--url", HOSTED_MCP_URL],
@@ -195,6 +217,9 @@ export function plan(agent: AgentId, ctx: InstallContext): Plan {
                 done: () => /^\s*\[mcp_servers\.hydradb\]\s*$/m.test(readText(toml) ?? ""),
                 fallback: [{ kind: "toml-table", file: toml, note: "added [mcp_servers.hydradb] (URL only)", header: "[mcp_servers.hydradb]", body: `url = "${HOSTED_MCP_URL}"` }],
               },
+            ];
+        steps.unshift(
+          ...servers,
           skill(h(".agents", "skills", "hydradb", "SKILL.md")),
         );
       }
@@ -336,6 +361,27 @@ export function plan(agent: AgentId, ctx: InstallContext): Plan {
   }
 }
 
+/** A table's lines, from its header to the next one. Enough for the plain tables this tool writes. */
+function tomlTable(text: string, header: string): { start: number; end: number; lines: string[]; body: string } | null {
+  const lines = text.split(/\r?\n/);
+  const start = lines.findIndex((l) => l.trim() === header);
+  if (start < 0) return null;
+  let end = start + 1;
+  while (end < lines.length && !lines[end]!.trim().startsWith("[")) end++;
+  return { start, end, lines, body: lines.slice(start + 1, end).join("\n").trim() };
+}
+
+/** Remove a table that still reads as this tool wrote it. A file with nothing else in it goes too. */
+export function removeTomlTable(file: string, header: string, body: string): Action {
+  const before = readText(file);
+  const t = before === null ? null : tomlTable(before, header);
+  if (!t || t.body !== body) return "unchanged";
+  const rest = [...t.lines.slice(0, t.start), ...t.lines.slice(t.end)].join(eolOf(before)).trimEnd();
+  if (rest) return writeIfChanged(file, rest + eolOf(before));
+  fs.unlinkSync(file);
+  return "updated";
+}
+
 /** Append a TOML table when its header is absent. The rest of the file is left byte for byte. */
 export function appendTomlTable(file: string, header: string, body: string): Action {
   const before = readText(file);
@@ -364,6 +410,10 @@ export async function applyStep(step: Step, runner: Runner, cwd: string): Promis
       return [{ path: step.file, action: upsertMarkedBlock(step.file, step.body), note: step.note }];
     case "toml-table":
       return [{ path: step.file, action: appendTomlTable(step.file, step.header, step.body), note: step.note }];
+    case "toml-remove": {
+      const action = removeTomlTable(step.file, step.header, step.body);
+      return action === "unchanged" ? [] : [{ path: step.file, action, note: step.note }];
+    }
     case "only-if-exists":
       return exists(step.file) ? applyStep(step.step, runner, cwd) : [];
     case "if-binary":
@@ -404,7 +454,7 @@ export function detectTooling(dir: string, home: string): string[] {
   const found: string[] = [];
   const has = (f: string, needle = "hydradb") => (readText(f) ?? "").includes(needle);
   if (has(path.join(home, ".claude", "settings.json"), "hydradb@hydradb") || has(path.join(dir, ".mcp.json"))) found.push("claude-code");
-  if (/\[mcp_servers\.hydradb\]/.test(readText(path.join(home, ".codex", "config.toml")) ?? "")) found.push("codex");
+  if (/\[mcp_servers\.hydradb\]/.test(readText(path.join(home, ".codex", "config.toml")) ?? "") || has(path.join(dir, ".codex", "config.toml"), CODEX_LAUNCHER.header)) found.push("codex");
   if (has(path.join(dir, ".cursor", "mcp.json"))) found.push("cursor");
   if (has(path.join(dir, ".vscode", "mcp.json"))) found.push("vscode");
   if (has(path.join(home, ".copilot", "mcp-config.json"))) found.push("copilot-cli");

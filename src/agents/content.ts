@@ -18,7 +18,7 @@ HydraDB stores memories (preferences, decisions, facts) and knowledge (documents
 ## In this project
 - The database is named in \`.hydradb\` and in \`HYDRADB_DATABASE\`.
 - The API key is \`HYDRADB_API_KEY\` in \`.env.local\` (or \`.env\` for Python). Never print it, log it or commit it.
-- If the \`hydradb\` MCP server is available, use its tools: \`hydradb_ingest\` to remember, \`hydradb_query\` to recall.
+- If the project's instructions name a HydraDB MCP server, use that one and no other. Otherwise use \`hydradb\` if it is available. Its tools: \`hydradb_ingest\` to remember, \`hydradb_query\` to recall.
 
 ## In app code
 - TypeScript: \`@hydradb/sdk\`. Python: \`hydradb-sdk\`. Read the key from the environment, call HydraDB from server code only.
@@ -35,12 +35,13 @@ Run \`npx -y @hydradb/setup@latest doctor\`. It checks the key, the database and
 const TEMPORARY_NOTE = `
 - This database is temporary until someone claims it. Before deploying, run \`npx -y @hydradb/setup@latest status\`: if it has no owner yet, the user claims it first. The claim link is private: never put it in code, commits or pull requests.`;
 
-export function projectNote(database: string, temporary = false): string {
+/** `mcp`: which MCP server belongs to this database, where an account's may be there too. */
+export function projectNote(database: string, temporary = false, mcp = ""): string {
   return `## HydraDB
 This project uses HydraDB (database \`${database}\`) for memory and retrieval.
 - Key: \`HYDRADB_API_KEY\` from the environment or \`.env.local\`. Never print, log or commit it.
 - Docs for agents: https://docs.hydradb.com/AGENTS.md
-- Check the setup: \`npx -y @hydradb/setup@latest doctor\`${temporary ? TEMPORARY_NOTE : ""}`;
+- Check the setup: \`npx -y @hydradb/setup@latest doctor\`${mcp ? `\n- ${mcp}` : ""}${temporary ? TEMPORARY_NOTE : ""}`;
 }
 
 export function cursorRule(note: string): string {

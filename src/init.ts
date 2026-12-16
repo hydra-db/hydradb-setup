@@ -98,6 +98,10 @@ export class StartChoice extends InitError {
 /** No temporary database could be made. With someone at the terminal, setup goes on with the sign-in. */
 class TemporaryUnavailable extends InitError {}
 
+function exportedKey(envFile: string): string {
+  return `This environment has a HydraDB key in HYDRADB_API_KEY, and it is used before any key in ${envFile}. Nothing was changed. To use that key, run init with --key-from-env. Otherwise unset it (\`unset HYDRADB_API_KEY\`), then run init again.`;
+}
+
 export function refuseDir(dir: string, home: string, force?: boolean): string | null {
   if (force) return null;
   const real = path.resolve(dir);
@@ -180,11 +184,11 @@ async function initOnce(o: InitOptions): Promise<InitResult> {
       if (temporary.state === "refused") throw new InitError(`The HydraDB key in ${envFile} was refused: it may have been revoked. Nothing was changed. Run \`npx -y @hydradb/setup@latest login\`, then run init again with --force to replace it.`);
       mode = "folder";
     } else if (o.env.HYDRADB_API_KEY?.trim()) {
-      throw new InitError("This environment already has a HydraDB key in HYDRADB_API_KEY. Nothing was changed. Run init with --key-from-env to use it.");
+      throw new InitError(exportedKey(envFile));
     } else {
       const choice = new StartChoice(gone);
       // Not offered where the server has none: then it is the sign-in, as ever.
-      if (!(await temporaryOffered(new HydraApi(apiBase(o.env, o.baseFlag, null), "", o.fetchFn)))) mode = "account";
+      if (!(await temporaryOffered(new HydraApi(folderBase, "", o.fetchFn)))) mode = "account";
       else if (o.ask) mode = (await o.ask(choice)) === "temporary" ? "create" : "account";
       else throw choice;
     }
@@ -193,6 +197,9 @@ async function initOnce(o: InitOptions): Promise<InitResult> {
       if (!login) throw new InitError("Not signed in. Run `npx -y @hydradb/setup@latest login` first (the user approves it in a browser), then run init again.");
       apiKey = login.api_key;
     } else {
+      // Everything that reads this folder takes an exported key first.
+      const exported = o.env.HYDRADB_API_KEY?.trim();
+      if (exported && (mode === "create" || exported !== folderKey)) throw new InitError(exportedKey(envFile));
       login = null;
       apiKey = mode === "folder" ? folderKey : undefined;
     }
@@ -227,6 +234,18 @@ async function initOnce(o: InitOptions): Promise<InitResult> {
   const collection = o.collection || (o.keyFromEnv ? o.env.HYDRADB_COLLECTION : effective("HYDRADB_COLLECTION")?.v) || undefined;
   if (!database) throw new InitError("No database given. Run `npx -y @hydradb/setup@latest login` first (its sign-in page picks a database, or creates my-first-db), or pass --database <name>.");
   if (!/^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/.test(database)) throw new InitError(`"${database}" is not a valid database name.`);
+  if (mode === "create" || mode === "folder") {
+    const exported = o.env.HYDRADB_DATABASE?.trim();
+    if (exported && exported !== database) {
+      throw new InitError(`This environment sets HYDRADB_DATABASE=${exported}, which is used before this folder's own settings, but this setup is for ${database}. Nothing was changed. Unset it (\`unset HYDRADB_DATABASE\`), then run init again.`);
+    }
+  } else if (dropped && mode === "account") {
+    // The old database's name in a file that is read before the one written below.
+    const have = effective("HYDRADB_DATABASE");
+    if (have && have.v !== database && have.file !== envFile) {
+      throw new InitError(`${have.file} still sets HYDRADB_DATABASE=${have.v}, the temporary database this folder no longer uses, and it is read before ${envFile}. Nothing was changed. Remove that line, then run init again.`);
+    }
+  }
   let workspaceId = o.workspace || login?.workspace_id || (mode === "folder" ? (temporary.record?.workspace_id ?? readLink(o.dir)?.workspace_id) : undefined);
   // The login key only works in its own workspace: going on would write
   // memories into the signed-in workspace while the link names another.
@@ -235,7 +254,8 @@ async function initOnce(o: InitOptions): Promise<InitResult> {
       `You are signed in to workspace ${login.workspace_id}, but this setup is for ${o.workspace}. Nothing was changed. Sign in to that workspace with \`npx -y @hydradb/setup@latest login --workspace ${o.workspace}\`, then run init again.`,
     );
   }
-  const base = mode === "folder" ? folderBase : apiBase(o.env, o.baseFlag, login);
+  // A folder's own key goes where everything that reads the folder will send it.
+  const base = mode === "folder" || mode === "create" ? folderBase : apiBase(o.env, o.baseFlag, login);
   // The login key only ever goes to the server it was made for.
   if (login && !sameOrigin(base, login.base_url)) {
     throw new InitError(
@@ -421,7 +441,7 @@ async function initOnce(o: InitOptions): Promise<InitResult> {
   const api = new HydraApi(base, apiKey!, o.fetchFn, agent ? { "X-HydraDB-Setup-Agent": agent } : {});
   const check = await api.databaseStatus(database);
   if (!check.ok) warnings.push(`Couldn't confirm the database yet: ${check.error.explain}`);
-  const offer = keySource === "project" && login && (await temporaryOffered(new HydraApi(base, "", o.fetchFn)));
+  const offer = keySource === "project" && login && (await temporaryOffered(new HydraApi(folderBase, "", o.fetchFn)));
 
   return {
     ok: true,

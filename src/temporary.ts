@@ -179,8 +179,13 @@ export async function newClaimLink(api: HydraApi, env: Env, apiKey: string): Pro
   }
   if (r.ok) return { ok: false, message: "HydraDB sent no link. Run the command again." };
   if (r.error.code === "TEMPORARY_DATABASE_CLAIMED") {
-    const t = await lookUpTemporary(api, env, apiKey);
-    return { ok: true, message: describeTemporary(t)[0] ?? "This database already has an owner. It no longer expires.", claimed_by: t.record?.claimed_by };
+    // That answer settles it. The second request is only for the owner's name.
+    const said = r.error.details?.claimed_by;
+    const claimed_by = (typeof said === "string" && said) || (await lookUpTemporary(api, env, apiKey)).record?.claimed_by || "its new owner";
+    const rec: TemporaryRecord = { database: "", ...temporaryRecord(env, apiKey), claimed_by };
+    delete rec.claim_url;
+    saveTemporary(env, apiKey, rec);
+    return { ok: true, message: describeTemporary({ state: "claimed", record: rec })[0]!, claimed_by };
   }
   if (r.error.code === "NOT_A_TEMPORARY_DATABASE") return { ok: false, message: "This folder's database isn't temporary: it already belongs to a workspace, so there is nothing to claim." };
   if (r.error.status === 404) return { ok: false, message: "This HydraDB server has no temporary databases, so there is nothing to claim." };
