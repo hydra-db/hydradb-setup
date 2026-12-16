@@ -141,6 +141,14 @@ test("the human output names the deadline, the link and what the server includes
   assert.match(r.out, /Included: \$25\.00 of usage, 200 searches a day \(20 in thinking mode\)/);
 });
 
+test("a person at their own terminal isn't told to show the link to a user", async (t) => {
+  const s = sandbox(); t.after(s.cleanup);
+  const r = await cli(s, [...start, "--temporary"], server().fn, { answers: [] });
+  assert.match(r.out, /claim#link-one/);
+  assert.match(r.out, /Anyone who has it can claim the database/);
+  assert.doesNotMatch(r.out, /your user/);
+});
+
 test("every agent id gets a setup that needs no account", async (t) => {
   for (const agent of ["claude-code", "codex", "cursor", "vscode", "copilot-cli", "copilot-agent", "windsurf", "gemini", "openclaw", "generic"]) {
     const s = sandbox(); t.after(s.cleanup);

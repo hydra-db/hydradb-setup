@@ -238,6 +238,7 @@ export async function run(argv: string[], io: Io): Promise<number> {
           temporary: flags.temporary === true,
           account: flags.account === true,
           ask: interactive && io.prompt ? (q) => askAtTerminal(q, io) : undefined,
+          viaAgent,
           log: say,
         });
         emit(formatInit(r, readLogin(io.env)?.workspace_name), r);

@@ -45,6 +45,8 @@ export type InitOptions = {
   temporary?: boolean;
   /** --account: the HydraDB account, also where the folder has a temporary database. */
   account?: boolean;
+  /** An agent reads the result first, not the person. */
+  viaAgent?: boolean;
   /** Asks a person at the terminal. Unset: nobody is there, so the question goes to the caller as StartChoice. */
   ask?: (q: StartChoice) => Promise<"temporary" | "account">;
   log?: (line: string) => void;
@@ -209,7 +211,7 @@ async function initOnce(o: InitOptions): Promise<InitResult> {
   // A temporary database this folder used, and won't use any more.
   const dropped = mode !== "folder" && (temporary.state === "expired" || !!temporary.record) ? temporary : undefined;
   if (dropped && dropped.state !== "expired" && dropped.record) {
-    warnings.push(...describeTemporary(dropped, !o.ask).map((line, i) => (i ? line : `This folder no longer uses ${dropped.record!.database}. ${line}`)));
+    warnings.push(...describeTemporary(dropped, o.viaAgent === true).map((line, i) => (i ? line : `This folder no longer uses ${dropped.record!.database}. ${line}`)));
   }
 
   // A database or collection the folder already uses must agree with the
@@ -472,7 +474,7 @@ async function initOnce(o: InitOptions): Promise<InitResult> {
             claim_url: temporary.record?.claim_url,
             claimed_by: temporary.record?.claimed_by,
             limits: created?.limits,
-            tell_user: describeTemporary(temporary, !o.ask),
+            tell_user: describeTemporary(temporary, o.viaAgent === true),
           } as const,
         }
       : {}),
