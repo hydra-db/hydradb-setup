@@ -163,11 +163,11 @@ export function describeLimits(l: CreatedTemporary["limits"]): string | undefine
 }
 
 /**
- * Whether this server offers temporary databases. A request that names no
- * agent makes nothing: 400 where they exist, 404 where they don't.
+ * Whether this server offers temporary databases. A request with a name no
+ * database can have makes nothing: 400 where they exist, 404 where they don't.
  */
 export async function temporaryOffered(api: HydraApi): Promise<boolean> {
-  const r = await api.createTemporary({});
+  const r = await api.createTemporary({ database: "?" });
   return !r.ok && r.error.status === 400;
 }
 

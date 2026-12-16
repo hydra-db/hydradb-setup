@@ -31,7 +31,7 @@ function server(on: { create?: Reply | "lost"; current?: Reply; link?: Reply } =
     "POST /temporary-databases": (_u, init) => {
       const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
       if (on.create && on.create !== "lost" && on.create.status === 404) return on.create;
-      if (!body.agent) return refusal(400, "BAD_REQUEST");
+      if (body.database === "?" || !body.agent) return refusal(400, "BAD_REQUEST");
       bodies.push(body);
       if (on.create === "lost") throw new Error("socket hang up");
       if (on.create) return on.create;

@@ -314,6 +314,7 @@ async function initOnce(o: InitOptions): Promise<InitResult> {
     } catch (err) {
       throw new InitError(`A temporary database's key and link couldn't be saved here, so none was made: ${(err as Error).message}`);
     }
+    // The agent is only for servers from before 17 December 2026, which refuse a request without it.
     const r = await new HydraApi(base, "", o.fetchFn).createTemporary({ agent: agent ?? "other", database }, deviceId(o.env));
     if (!r.ok && r.error.status === 400) throw new InitError(`No temporary database was made: ${r.error.message}`);
     const d = r.ok ? r.data : undefined;
