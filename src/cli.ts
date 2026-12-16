@@ -1,31 +1,33 @@
 /**
- * Entry point: `npx @hydradb/setup <login|init|doctor|status|mcp|unlink|logout>`.
+ * Entry point: `npx @hydradb/setup <login|init|doctor|status|claim|mcp|unlink|logout>`.
  *
  * Output goes to stdout (human text, or JSON with --json). Progress and the
  * sign-in link go to stderr, so `--json` stdout stays parseable for agents.
  * No command ever prints an API key.
  */
 import path from "node:path";
+import readline from "node:readline/promises";
 import { deleteLogin, signInBase, homeDir, keyIdOf, maskKey, readLogin, configFile, signIns, writeLogin, type Env, type ProjectKeyRecord, type SignIn } from "./config";
 import { display } from "./fsutil";
 import { LoginPending } from "./device";
 import { login, runWaiter, type LoginOptions } from "./login";
 import { WAITER_ENV, WindowPending, spawnWaiter } from "./window";
-import { formatInit, InitError, runInit } from "./init";
+import { formatInit, InitError, runInit, StartChoice } from "./init";
 import { formatDoctor, runDoctor } from "./doctor";
 import { runMcp } from "./mcp";
 import { resolveCreds } from "./creds";
 import { detectTooling, AGENT_IDS } from "./agents";
 import { readLink } from "./project";
 import { runUnlink } from "./unlink";
+import { describeTemporary, lookUpTemporary, newClaimLink, temporaryRecord } from "./temporary";
 import { RealRunner, type Runner } from "./runner";
 import { HydraApi, type FetchFn } from "./api";
 
-export const VERSION = "0.1.3";
+export const VERSION = "0.2.0";
 
 type Flags = Record<string, string | boolean>;
 
-const BOOLEAN = new Set(["json", "yes", "help", "version", "force", "key-from-env", "no-sdk", "no-browser", "revoke"]);
+const BOOLEAN = new Set(["json", "yes", "help", "version", "force", "key-from-env", "no-sdk", "no-browser", "revoke", "temporary", "account"]);
 const SHORT: Record<string, string> = { y: "yes", h: "help", v: "version" };
 
 export function parseArgs(argv: string[]): { cmd?: string; flags: Flags; rest: string[] } {
@@ -52,8 +54,47 @@ export function parseArgs(argv: string[]): { cmd?: string; flags: Flags; rest: s
   return { cmd, flags, rest };
 }
 
-/** login: the user has not approved yet. Not 0, so `login && init` does not go on without a sign-in. */
+/** login: the user has not approved yet; init: they have not chosen how to start. Not 0, so `a && b` does not go on. */
 const EXIT_PENDING = 2;
+
+const CHOICES = {
+  temporary: { label: "Try it now, no sign-up", description: "A temporary database. It is deleted at a deadline unless you claim it." },
+  account: { label: "Use my HydraDB account", description: "Opens one sign-in. Also creates an account if you don't have one." },
+} as const;
+
+/** The better way on comes first: without a database yet, trying it; after one was lost, the account. */
+function choiceOrder(q: StartChoice): ("temporary" | "account")[] {
+  return q.expired ? ["account", "temporary"] : ["temporary", "account"];
+}
+
+async function askAtTerminal(q: StartChoice, io: Io): Promise<"temporary" | "account"> {
+  const order = choiceOrder(q);
+  io.err(`${q.message}\n\n`);
+  order.forEach((id, i) => io.err(`  ${i + 1}. ${CHOICES[id].label}${i ? "" : "  (recommended)"}\n     ${CHOICES[id].description}\n`));
+  for (let tries = 0; tries < 3; tries++) {
+    const answer = (await io.prompt!("\nYour choice [1]: "))?.trim();
+    if (answer === undefined) break;
+    if (answer === "" || answer === "1") return order[0]!;
+    if (answer === "2") return order[1]!;
+    io.err("Type 1 or 2.\n");
+  }
+  throw new InitError("Nothing was chosen, and nothing was changed.");
+}
+
+/** One line from the person at the terminal; undefined when they close it. */
+async function promptLine(text: string): Promise<string | undefined> {
+  const rl = readline.createInterface({ input: process.stdin, output: process.stderr });
+  try {
+    return await Promise.race([rl.question(text), new Promise<undefined>((resolve) => rl.once("close", () => resolve(undefined)))]);
+  } catch {
+    return undefined; // Ctrl-C
+  } finally {
+    rl.close();
+  }
+}
+
+/** An argument as it can be pasted into a shell. */
+const shellArg = (a: string) => (/^[\w@%+=:,./-]+$/.test(a) ? a : `'${a.replace(/'/g, `'\\''`)}'`);
 
 const HELP = `hydradb ${VERSION}: set up HydraDB in this project and in your coding agent
 
@@ -70,6 +111,8 @@ Commands:
   status    Show what's linked here and who is signed in
   mcp       Start the HydraDB MCP server with this folder's key (fallback for agents
             that can't use the hosted server with browser sign-in)
+  claim     Get a link with which a person makes this folder's temporary database
+            theirs. The link before it stops working
   unlink    Revoke this folder's own key and remove it from .env.local (the
             computer stays signed in; other folders keep working)
   logout    Remove the CLI login from this computer (--revoke also revokes the
@@ -81,6 +124,9 @@ Options:
   --database <name>     login/init: database from the dashboard prompt
   --collection <name>   init: default collection
   --goal <goal>         init: agent|knowledge|coding|explore (coding skips the SDK)
+  --temporary           init: without an account, use a temporary database; it is
+                        deleted at a deadline unless a person claims it
+  --account             init: use the HydraDB account (sign in first)
   --key-from-env        init: cloud agents; use HYDRADB_API_KEY from the environment, write no key
   --no-sdk              init: don't install the SDK
   --dir <path>          init/doctor/status: project folder (default: current folder)
@@ -102,6 +148,8 @@ export type Io = {
   runner: Runner;
   fetchFn: FetchFn;
   isTTY: boolean;
+  /** Asks the person at the terminal for one line. */
+  prompt?: (text: string) => Promise<string | undefined>;
 };
 
 const str = (v: string | boolean | undefined) => (typeof v === "string" ? v : undefined);
@@ -165,6 +213,7 @@ export async function run(argv: string[], io: Io): Promise<number> {
       }
       case "init": {
         const interactive = io.isTTY && !json && flags.yes !== true;
+        const say = (l: string) => io.err(l + "\n");
         const r = await runInit({
           dir,
           home,
@@ -183,6 +232,10 @@ export async function run(argv: string[], io: Io): Promise<number> {
           // An agent driving init with -y/--json can't approve a browser it
           // didn't open: it must run `login` itself, where the link is printed.
           loginIfNeeded: interactive ? doLogin : undefined,
+          temporary: flags.temporary === true,
+          account: flags.account === true,
+          ask: interactive && io.prompt ? (q) => askAtTerminal(q, io) : undefined,
+          log: say,
         });
         emit(formatInit(r, readLogin(io.env)?.workspace_name), r);
         return 0;
@@ -197,6 +250,10 @@ export async function run(argv: string[], io: Io): Promise<number> {
         const lg = readLogin(io.env);
         const link = readLink(dir);
         const tooling = detectTooling(dir, home);
+        // Only for a key this computer knows as a temporary one: status stays offline otherwise.
+        const known = temporaryRecord(io.env, c.apiKey);
+        const temp = known && !known.claimed_by ? await lookUpTemporary(new HydraApi(c.baseUrl, c.apiKey!, io.fetchFn), io.env, c.apiKey!) : undefined;
+        const tempLines = !temp ? [] : temp.state === "expired" ? ["This database was temporary, and it was deleted because nobody claimed it in time. Run init again for a new start."] : describeTemporary(temp);
         const obj = {
           ok: true,
           signed_in: !!lg,
@@ -208,6 +265,7 @@ export async function run(argv: string[], io: Io): Promise<number> {
           key_from: c.from.apiKey,
           key_withheld: c.blocked,
           base_url: c.baseUrl,
+          ...(temp ? { temporary: { status: temp.state, expires_at: temp.record?.expires_at, claim_url: temp.record?.claim_url, claimed_by: temp.record?.claimed_by, tell_user: tempLines } } : {}),
           agents: tooling,
           project_keys: signIns(lg).flatMap((si) => si.project_keys ?? []).map((k) => ({ api_key_id: k.api_key_id, label: k.label, folder: display(k.folder, home, dir), created_at: k.created_at })),
         };
@@ -216,6 +274,7 @@ export async function run(argv: string[], io: Io): Promise<number> {
             `Signed in: ${lg ? `yes${lg.email ? ` (${lg.email})` : ""}` : "no"}`,
             `Folder linked: ${link ? `${link.database}${link.workspace_id ? ` in ${link.workspace_id}` : ""}` : "no (run init)"}`,
             `Key: ${maskKey(c.apiKey)}${c.from.apiKey ? ` from ${c.from.apiKey}` : ""}${c.blocked ? `\n  ${c.blocked}` : ""}`,
+            ...tempLines,
             `API: ${c.baseUrl}`,
             `Agent tooling found: ${tooling.length ? tooling.join(", ") : "none"}`,
             `Folder keys made on this computer: ${obj.project_keys.length ? "" : "none"}`,
@@ -223,6 +282,14 @@ export async function run(argv: string[], io: Io): Promise<number> {
           ].join("\n"),
           obj,
         );
+        return 0;
+      }
+      case "claim": {
+        const c = resolveCreds(dir, io.env, str(flags["base-url"]));
+        if (!c.apiKey || c.from.apiKey === "login") return fail("This folder has no HydraDB key of its own, so there is nothing to claim. Run claim in the folder with the temporary database.");
+        const r = await newClaimLink(new HydraApi(c.baseUrl, c.apiKey, io.fetchFn), io.env, c.apiKey);
+        if (!r.ok) return fail(r.message);
+        emit(r.message, r);
         return 0;
       }
       case "mcp":
@@ -312,6 +379,17 @@ export async function run(argv: string[], io: Io): Promise<number> {
       else io.err(`Not approved yet. ${next}\n`);
       return EXIT_PENDING;
     }
+    if (err instanceof StartChoice) {
+      const again = ["npx -y @hydradb/setup@latest", ...argv.map(shellArg)].join(" ");
+      const commands = { temporary: [`${again} --temporary`], account: ["npx -y @hydradb/setup@latest login", again] };
+      const options = choiceOrder(err).map((id, i) => ({ ...CHOICES[id], recommended: i === 0, commands: commands[id] }));
+      const next = `If the user is there, ask them this one question and run the command for their answer. If nobody can answer, run: ${commands.temporary[0]}`;
+      if (json) io.out(JSON.stringify({ ok: false, choose: true, question: err.message, options, if_nobody_answers: commands.temporary[0], next }, null, 2) + "\n");
+      else {
+        io.err([err.message, "", ...options.flatMap((o, i) => [`  ${i + 1}. ${o.label}${o.recommended ? "  (recommended)" : ""}`, `     ${o.description}`, ...o.commands.map((c) => `     $ ${c}`)]), "", next, ""].join("\n"));
+      }
+      return EXIT_PENDING;
+    }
     const msg = err instanceof InitError ? err.message : (err as Error).message || String(err);
     return fail(msg);
   }
@@ -326,6 +404,7 @@ export function main(argv: string[]): Promise<number> {
     runner: new RealRunner(),
     fetchFn: fetch,
     isTTY: Boolean(process.stdin.isTTY && process.stdout.isTTY),
+    prompt: promptLine,
   });
 }
 

@@ -1,0 +1,188 @@
+/**
+ * Temporary databases: made without an account, deleted at a deadline unless a
+ * person claims them.
+ *
+ * The key goes into the folder's env file like any other. The claim link is as
+ * good as ownership, so it stays out of the project: it is kept in
+ * ~/.hydradb/temporary.json (0600) under the id of the key it belongs to, and
+ * the server is asked how the database stands before anything is said about it.
+ */
+import fs from "node:fs";
+import path from "node:path";
+import { HydraApi, type ApiError } from "./api";
+import { configDir, keyIdOf, type Env } from "./config";
+import { readText, writeAtomic } from "./fsutil";
+
+const DAY_MS = 24 * 60 * 60_000;
+const CLAIM_COMMAND = "npx -y @hydradb/setup@latest claim";
+
+/** POST /temporary-databases. */
+export type CreatedTemporary = {
+  database?: string;
+  api_key?: string;
+  api_key_id?: string;
+  workspace_id?: string;
+  claim_url?: string;
+  expires_at?: string;
+  limits?: { usage_micros?: number; daily_queries?: number; daily_thinking_queries?: number };
+};
+
+/** GET /temporary-databases/current. */
+export type CurrentTemporary = {
+  status?: "live" | "claimed" | "expired";
+  database?: string;
+  expires_at?: string;
+  claimed_by?: string;
+  documents?: number;
+  memories?: number;
+};
+
+/** What this computer remembers about one. Never the key. */
+export type TemporaryRecord = {
+  database: string;
+  workspace_id?: string;
+  expires_at?: string;
+  claim_url?: string;
+  /** Set once the server said somebody claimed it. */
+  claimed_by?: string;
+};
+
+export type Temporary = {
+  /** expired: deleted. none: an ordinary key. refused: the key doesn't work. unknown: the server didn't answer. */
+  state: "live" | "claimed" | "expired" | "none" | "refused" | "unknown";
+  record?: TemporaryRecord;
+  documents?: number;
+  memories?: number;
+};
+
+function recordsFile(env: Env): string {
+  return path.join(configDir(env), "temporary.json");
+}
+
+function readRecords(env: Env): Record<string, TemporaryRecord> {
+  try {
+    const obj = JSON.parse(readText(recordsFile(env)) ?? "{}") as Record<string, TemporaryRecord> | null;
+    return obj && typeof obj === "object" && !Array.isArray(obj) ? obj : {};
+  } catch {
+    return {};
+  }
+}
+
+export function temporaryRecord(env: Env, apiKey: string | undefined): TemporaryRecord | undefined {
+  const id = keyIdOf(apiKey ?? "");
+  return id ? readRecords(env)[id] : undefined;
+}
+
+export function saveTemporary(env: Env, apiKey: string, rec: TemporaryRecord): void {
+  const id = keyIdOf(apiKey);
+  if (!id) return;
+  fs.mkdirSync(configDir(env), { recursive: true, mode: 0o700 });
+  writeAtomic(recordsFile(env), JSON.stringify({ ...readRecords(env), [id]: rec }, null, 2) + "\n", 0o600);
+}
+
+/** Throws when a new database's link couldn't be kept here: better before it is made than after. */
+export function checkCanSave(env: Env, dir: string): void {
+  fs.mkdirSync(configDir(env), { recursive: true, mode: 0o700 });
+  for (const d of [configDir(env), dir]) fs.accessSync(d, fs.constants.W_OK);
+}
+
+/** How the database behind `apiKey` stands. */
+export async function lookUpTemporary(api: HydraApi, env: Env, apiKey: string): Promise<Temporary> {
+  const record = temporaryRecord(env, apiKey);
+  const r = await api.currentTemporary();
+  if (!r.ok) {
+    if (r.error.code === "TEMPORARY_DATABASE_EXPIRED") return { state: "expired", record };
+    if (r.error.status === 401) return { state: "refused", record };
+    // A 404 is an ordinary key, or a server without temporary databases. One
+    // this computer made is a temporary one whatever the server answers.
+    return { state: r.error.status === 404 && !record ? "none" : "unknown", record };
+  }
+  const v = r.data;
+  if (v?.status !== "live" && v?.status !== "claimed" && v?.status !== "expired") return { state: "unknown", record };
+  const now: TemporaryRecord = { ...record, database: v.database ?? record?.database ?? "", expires_at: v.expires_at ?? record?.expires_at };
+  if (v.status === "claimed") {
+    now.claimed_by = v.claimed_by || "its new owner";
+    delete now.claim_url;
+  }
+  if (JSON.stringify(now) !== JSON.stringify(record)) saveTemporary(env, apiKey, now);
+  return { state: v.status, record: now, documents: v.documents, memories: v.memories };
+}
+
+export function formatDeadline(iso: string | undefined): string | undefined {
+  const d = new Date(iso ?? "");
+  if (Number.isNaN(d.getTime())) return undefined;
+  return d.toLocaleString("en-US", { weekday: "long", day: "numeric", month: "long", hour: "numeric", minute: "2-digit", timeZoneName: "short" });
+}
+
+function plural(n: number, one: string, many: string): string {
+  return `${n} ${n === 1 ? one : many}`;
+}
+
+/** "12 documents and 3 memories", or nothing when empty or not known. */
+function contents(t: Temporary): string {
+  return [t.documents ? plural(t.documents, "document", "documents") : "", t.memories ? plural(t.memories, "memory", "memories") : ""].filter(Boolean).join(" and ");
+}
+
+/** What to tell the person about it, one sentence a line. Empty for an ordinary database. */
+export function describeTemporary(t: Temporary, now = Date.now()): string[] {
+  const rec = t.record;
+  if (t.state === "claimed") return [`This database now belongs to ${rec?.claimed_by}. It no longer expires, and the key stays the same.`];
+  if (!rec || rec.claimed_by || (t.state !== "live" && t.state !== "unknown")) return [];
+  const out: string[] = [];
+  const when = formatDeadline(rec.expires_at);
+  const left = new Date(rec.expires_at ?? "").getTime() - now;
+  const inside = contents(t);
+  if (!when) out.push("This database is temporary: it is deleted at its deadline unless someone claims it.");
+  else if (left <= 0) out.push(`This database was temporary and was due to be deleted on ${when}.`);
+  else if (left <= DAY_MS) out.push(`LAST DAY: this database is deleted on ${when}${inside ? `, and ${inside} with it` : ""}, unless someone claims it.`);
+  else out.push(`This database is temporary: it is deleted on ${when} (${plural(Math.round(left / DAY_MS), "day", "days")} left) unless someone claims it.`);
+  if (left <= 0) return out;
+  if (rec.claim_url) out.push(`To keep it, open this link and sign in: ${rec.claim_url}`, "Anyone with this link can claim it. Keep it private: not in code, commits or pull requests.");
+  else out.push(`To keep it, run \`${CLAIM_COMMAND}\` for a link.`);
+  return out;
+}
+
+/** "$25.00 of usage, 200 searches a day (20 of them thinking)", from what the server says is included. */
+export function describeLimits(l: CreatedTemporary["limits"]): string | undefined {
+  const bits: string[] = [];
+  if (typeof l?.usage_micros === "number") bits.push(`$${(l.usage_micros / 1e6).toFixed(2)} of usage`);
+  if (typeof l?.daily_queries === "number") bits.push(`${l.daily_queries} searches a day${typeof l.daily_thinking_queries === "number" ? ` (${l.daily_thinking_queries} in thinking mode)` : ""}`);
+  return bits.length ? bits.join(", ") : undefined;
+}
+
+/**
+ * Whether this server offers temporary databases. A request that names no
+ * agent makes nothing: 400 where they exist, 404 where they don't.
+ */
+export async function temporaryOffered(api: HydraApi): Promise<boolean> {
+  const r = await api.createTemporary({});
+  return !r.ok && r.error.status === 400;
+}
+
+/** Why a create failed, in words for the person. `sure`: the server said no database was made. */
+export function explainCreateFailure(e: ApiError): { why: string; sure: boolean } {
+  if (e.code === "TEMPORARY_DATABASES_FULL") return { why: e.details?.limit === "network" ? "this network has made today's share" : "none are left for now", sure: true };
+  if (e.status === 429) return { why: "too many requests from this network", sure: true };
+  if (e.code === "SERVICE_UNAVAILABLE") return { why: "HydraDB couldn't make one", sure: true };
+  if (e.status === 404 || e.status === 403) return { why: "this server doesn't offer them", sure: true };
+  return { why: "HydraDB didn't confirm that one was made", sure: false };
+}
+
+/** `claim`: a new link for the database this key belongs to. The one before it stops working. */
+export async function newClaimLink(api: HydraApi, env: Env, apiKey: string): Promise<{ ok: boolean; message: string; claim_url?: string; expires_at?: string; claimed_by?: string }> {
+  const r = await api.newClaimLink();
+  if (r.ok && r.data?.claim_url) {
+    const rec: TemporaryRecord = { ...temporaryRecord(env, apiKey), database: r.data.database ?? "", expires_at: r.data.expires_at, claim_url: r.data.claim_url };
+    saveTemporary(env, apiKey, rec);
+    const lines = describeTemporary({ state: "live", record: rec });
+    return { ok: true, message: [...lines, "Links made before this one no longer work."].join("\n"), claim_url: rec.claim_url, expires_at: rec.expires_at };
+  }
+  if (r.ok) return { ok: false, message: "HydraDB sent no link. Run the command again." };
+  if (r.error.code === "TEMPORARY_DATABASE_CLAIMED") {
+    const t = await lookUpTemporary(api, env, apiKey);
+    return { ok: true, message: describeTemporary(t)[0] ?? "This database already has an owner. It no longer expires.", claimed_by: t.record?.claimed_by };
+  }
+  if (r.error.code === "NOT_A_TEMPORARY_DATABASE") return { ok: false, message: "This folder's database isn't temporary: it already belongs to a workspace, so there is nothing to claim." };
+  if (r.error.status === 404) return { ok: false, message: "This HydraDB server has no temporary databases, so there is nothing to claim." };
+  return { ok: false, message: r.error.explain };
+}

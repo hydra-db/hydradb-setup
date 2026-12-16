@@ -32,27 +32,30 @@ Full reference for agents: https://docs.hydradb.com/AGENTS.md
 Run \`npx -y @hydradb/setup@latest doctor\`. It checks the key, the database and a store-then-recall round trip, and explains 401/402/404 errors in plain words.
 `;
 
-export function projectNote(database: string): string {
+const TEMPORARY_NOTE = `
+- This database is temporary until someone claims it. Before deploying, run \`npx -y @hydradb/setup@latest status\`: if it has no owner yet, the user claims it first. The claim link is private: never put it in code, commits or pull requests.`;
+
+export function projectNote(database: string, temporary = false): string {
   return `## HydraDB
 This project uses HydraDB (database \`${database}\`) for memory and retrieval.
 - Key: \`HYDRADB_API_KEY\` from the environment or \`.env.local\`. Never print, log or commit it.
 - Docs for agents: https://docs.hydradb.com/AGENTS.md
-- Check the setup: \`npx -y @hydradb/setup@latest doctor\``;
+- Check the setup: \`npx -y @hydradb/setup@latest doctor\`${temporary ? TEMPORARY_NOTE : ""}`;
 }
 
-export function cursorRule(database: string): string {
+export function cursorRule(note: string): string {
   return `---
 description: How to use HydraDB (memory and retrieval) in this project
 alwaysApply: false
 ---
-${projectNote(database)}
+${note}
 `;
 }
 
-export function copilotInstructions(database: string): string {
+export function copilotInstructions(note: string): string {
   return `---
 applyTo: "**"
 ---
-${projectNote(database)}
+${note}
 `;
 }
