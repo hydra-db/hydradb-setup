@@ -126,7 +126,7 @@ export async function runInit(o: InitOptions): Promise<InitResult> {
   } catch (err) {
     if (!(err instanceof ClaimableUnavailable) || !o.loginIfNeeded) throw err;
     o.log?.(`${err.message} Going on with your HydraDB account.`);
-    return initOnce({ ...o, claimable: false, account: true });
+    return initOnce({ ...o, claimable: false, email: undefined, account: true });
   }
 }
 

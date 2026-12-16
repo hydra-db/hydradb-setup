@@ -256,8 +256,9 @@ test("at a terminal, a full server goes straight on to the sign-in", async (t) =
   const s = sandbox(); t.after(s.cleanup);
   const ff = server({ create: refusal(429, "CLAIMABLE_DATABASES_FULL", { limit: "day" }) });
   // The sign-in itself can't finish here: what matters is that it was started.
-  const r = await cli(s, ["init", "--claimable", "--no-browser", "--timeout", "1"], async (u, i) => (u.includes("/oauth/") ? new Response("{}", { status: 400 }) : ff.fn(u, i)), { answers: [] });
+  const r = await cli(s, ["init", "--claimable", "--email", "sam@acme.com", "--no-browser", "--timeout", "1"], async (u, i) => (u.includes("/oauth/") ? new Response("{}", { status: 400 }) : ff.fn(u, i)), { answers: [] });
   assert.match(r.err, /none are left for now\. Going on with your HydraDB account\./);
+  assert.doesNotMatch(r.all, /--email/, "the email only mattered for the claimable database");
   assert.ok(ff.creates() === 1);
   assert.doesNotMatch(r.all, /setup complete/);
 });
