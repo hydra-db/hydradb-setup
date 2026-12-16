@@ -2,7 +2,7 @@
 
 `npx -y @hydradb/setup@latest <command>` sets up HydraDB in a project and in the user's coding agent. It is what the dashboard's "paste this into your agent" prompt runs. Node 18+, no runtime dependencies.
 
-An agent told only "set up HydraDB" can follow [docs/prompt.md](docs/prompt.md) (published at https://docs.hydradb.com/get-started/prompt.md) with no ids and no account: `login` opens the sign-in page, which signs the user up if needed, picks their workspace and creates the database `my-first-db`; `init` then reads both from the login.
+An agent told only "set up HydraDB" can follow [docs/prompt.md](docs/prompt.md) (published at https://docs.hydradb.com/get-started/prompt.md) with no ids and no account. `init --temporary` makes a database at once, which a person claims later to keep it. Or `login` opens the sign-in page, which signs the user up if needed, picks their workspace and creates the database `my-first-db`; `init` then reads both from the login.
 
 ## Commands
 
@@ -10,17 +10,28 @@ An agent told only "set up HydraDB" can follow [docs/prompt.md](docs/prompt.md) 
 |---|---|
 | `login` | Signs this computer in once. Browser sign-in (OAuth 2.1 code + PKCE S256, client `hydradb-cli`, redirect to `http://127.0.0.1:<port>/callback`). The dashboard returns the login key once; it is saved to `~/.hydradb/config.json` (folder 0700, file 0600) and is only used to make a key per folder. Where no browser can open here (SSH, or Linux without a display) or with `--no-browser`, it prints a link and a code to approve on any device (device authorization, RFC 8628). Without a terminal, that first run ends at once with exit code 2 and the request is kept in `~/.hydradb/pending-login.json` (0600); running `login` again waits for the approval (100 s at a time). The user only ever gets one of the two. Without a terminal, the browser window is opened and waited for (10 minutes) by a process of its own, with its state in `~/.hydradb/browser-login.json` (0600, no secrets), so an agent that kills `login` early doesn't lose the approval: that run exits with code 2 or is killed, and running `login` again finishes from the same window. `--workspace`/`--database` preselect on the consent page. Times out after 5 minutes (`--timeout <s>`). Behind a proxy (`HTTPS_PROXY`, as in most cloud agents) every command restarts itself with `NODE_USE_ENV_PROXY=1`, which needs Node.js 22.21 or later. |
 | `init` | Links the folder (`.hydradb`: workspace, database, optional collection; no secret), creates a key of its own for this folder (`POST /cli/keys` with the login key, labelled "<folder> on <computer>"), writes it as `HYDRADB_API_KEY` with `HYDRADB_DATABASE` to `.env.local` (`.env` for Python) without printing it, and records the key's id and label (never the secret) in `~/.hydradb/config.json`. A folder that already has a key keeps it. If the server can't make folder keys yet (404) or can't be reached, the folder gets the login key with a warning, and the next `init` replaces it. Then it git-ignores the key files, installs `@hydradb/sdk` or `hydradb-sdk` with the project's package manager, and sets up the agent named by `--agent`. Re-running changes nothing. Refuses `$HOME` and `/` unless `--force`. |
+| `claim` | Makes a new claim link for this folder's temporary database (`POST /temporary-databases/claim-link`, with the folder's own key). The link before it stops working. |
 | `doctor` | Finds the key (env → `.env.local` → `.env` → `.hydradb` → CLI login), checks it, checks the database is ready, stores a memory in the collection `hydradb-setup-check` and recalls it. 401, 402 (`PLAN_LIMITED`, `DAILY_READ_LIMIT`, `DAILY_LIMIT`), 404 and 429 come back in plain words. Exit 1 on any failure. |
-| `status` | Signed-in user, linked database, masked key and where it came from, which agents have HydraDB tooling, and the folder keys this computer made. |
+| `status` | Signed-in user, linked database, masked key and where it came from, a temporary database's deadline and claim link, which agents have HydraDB tooling, and the folder keys this computer made. |
 | `mcp` | The local MCP launcher, used only by agents that can't use the hosted server with browser sign-in: resolves the key like `doctor` and starts `npx -y @hydradb/mcp@^1.1.0` with it in the environment. stdio, exit code and signals pass through. |
 | `unlink` | Revokes only this folder's own key (with the CLI sign-in) and removes `HYDRADB_API_KEY` from `.env.local` / `.env`. The computer stays signed in and other folders keep working. If the folder holds the sign-in key itself, it is removed from the folder but not revoked. A key this sign-in didn't make is left alone, with a pointer to the dashboard. Run `init` to give the folder a new key. |
 | `logout` | Deletes `~/.hydradb/config.json` and lists the folder keys this computer made: they keep working until revoked in the dashboard under API keys (labelled "<folder> on <computer>"). `logout --revoke` first revokes each of them and the login key (`DELETE /cli/keys/{id}`), reporting each result. |
 
 Global: `--json` (machine output on stdout; progress on stderr), `-y/--yes`, `--help`, `--version`, `--dashboard-url`, `--base-url` (or `HYDRADB_DASHBOARD_URL`, `HYDRADB_BASE_URL`). `HYDRADB_CONFIG_DIR` moves `~/.hydradb`.
 
-`init` flags: `--agent <id>`, `--workspace`, `--database`, `--collection`, `--goal agent|knowledge|coding|explore` (`coding` skips the SDK), `--key-from-env` (cloud agents, or any shell where `HYDRADB_API_KEY` is already set: use that key, write no key anywhere), `--no-sdk`, `--dir`, `--force`.
+`init` flags: `--agent <id>`, `--temporary`, `--account`, `--workspace`, `--database`, `--collection`, `--goal agent|knowledge|coding|explore` (`coding` skips the SDK), `--key-from-env` (cloud agents, or any shell where `HYDRADB_API_KEY` is already set: use that key, write no key anywhere), `--no-sdk`, `--dir`, `--force`.
 
-Without a login, an interactive `init` runs `login` first. With `-y` or `--json` and no terminal it stops and says to run `npx -y @hydradb/setup@latest login`, because an agent must show the user the sign-in link itself.
+## Without a login
+
+`init` asks one question: a temporary database, or a HydraDB account. With `-y`, `--json` or no terminal it prints the question, the command for each answer and the one to run when nobody can answer, and exits with code 2. Where the server offers no temporary databases it goes to the sign-in: an interactive `init` runs `login`, and otherwise it says to run `npx -y @hydradb/setup@latest login`, because an agent must show the user the sign-in link itself. A folder that already has a working key keeps it, with no login needed.
+
+A **temporary database** is made without an account (`POST /temporary-databases`) and deleted at its deadline unless a person claims it. The server decides how long it lasts and what it includes.
+
+- The key goes in the env file like any other. The claim link is as good as ownership, so it stays out of the project: `~/.hydradb/temporary.json` (0600) keeps it under the key's id.
+- The request to make one is never repeated by itself, because a lost answer may mean that one was made.
+- Running `init` again keeps the database, shows the days left, and says when somebody claimed it. After the deadline it asks again, with the account first.
+- `--temporary --force` replaces the folder's key with a new temporary database's. `--account` moves the folder to the account, and prints the old database's claim link once more.
+- The hosted MCP server signs in to an account, so agents get the local launcher in such a folder: in `.mcp.json`, `.cursor/mcp.json`, `.vscode/mcp.json`, `.agents/mcp_config.json`, and for Codex in the project's `.codex/config.toml` as `hydradb-temporary` (Codex merges it with `~/.codex/config.toml` and refuses a server that has both a URL and a command). Windsurf has no settings per folder, so it gets only the rule until the database is claimed.
 
 ## What each `--agent` writes
 
