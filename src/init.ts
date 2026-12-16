@@ -15,7 +15,7 @@ import { readText } from "./fsutil";
 import { resolveCreds } from "./creds";
 import type { Runner } from "./runner";
 import { unreachable } from "./proxy";
-import { checkCanSave, describeLimits, describeClaimable, explainCreateFailure, lookUpClaimable, saveClaimable, claimableOffered, type CreatedClaimable, type Claimable } from "./claimable";
+import { announceClaimLink, checkCanSave, describeLimits, describeClaimable, explainCreateFailure, lookUpClaimable, saveClaimable, claimableOffered, type CreatedClaimable, type Claimable } from "./claimable";
 
 const DEFAULT_DATABASE = "my-first-db";
 const UNCONFIRMED = "If a claimable database was made anyway, nobody has its key, and it is deleted by itself. To try once more, run the same command again.";
@@ -43,6 +43,8 @@ export type InitOptions = {
   loginIfNeeded?: () => Promise<LoginConfig>;
   /** --claimable: a database without an account. */
   claimable?: boolean;
+  /** --email: the only person who can claim the new database. They get the link by email too. */
+  email?: string;
   /** --account: the HydraDB account, also where the folder has a claimable database. */
   account?: boolean;
   /** An agent reads the result first, not the person. */
@@ -76,6 +78,10 @@ export type InitResult = {
     delete_if_empty_at?: string;
     /** As good as ownership of the database: for the person, not for code or a pull request. */
     claim_url?: string;
+    /** The only address that can claim it. Absent: anyone with the link can. */
+    claim_email?: string;
+    /** Whether the link was sent to claim_email just now. */
+    emailed?: boolean;
     claimed_by?: string;
     limits?: CreatedClaimable["limits"];
     /** What to tell the person. */
@@ -133,6 +139,10 @@ async function initOnce(o: InitOptions): Promise<InitResult> {
 
   if (o.claimable && (o.account || o.keyFromEnv || o.workspace)) {
     throw new InitError(`--claimable makes a database without an account, so it can't be used with ${o.account ? "--account" : o.keyFromEnv ? "--key-from-env" : "--workspace"}. Nothing was changed.`);
+  }
+
+  if (o.email !== undefined && !o.claimable) {
+    throw new InitError("--email says who can claim a claimable database, so it goes with --claimable. Nothing was changed.");
   }
 
   const warnings: string[] = [];
@@ -308,13 +318,16 @@ async function initOnce(o: InitOptions): Promise<InitResult> {
   let wrote: EnvWriteResult | null = null;
   let created: CreatedClaimable | undefined;
   if (mode === "folder") keySource = "existing";
+  if (mode === "folder" && o.email && claimable.record?.claim_email !== o.email.trim().toLowerCase()) {
+    warnings.push(`This folder already has its database, so --email changed nothing. \`npx -y @hydradb/setup@latest claim --email ${o.email}\` makes a claim link for that address.`);
+  }
   if (mode === "create") {
     try {
       checkCanSave(o.env, o.dir);
     } catch (err) {
       throw new InitError(`A claimable database's key and link couldn't be saved here, so none was made: ${(err as Error).message}`);
     }
-    const r = await new HydraApi(base, "", o.fetchFn).createClaimable({ database }, deviceId(o.env));
+    const r = await new HydraApi(base, "", o.fetchFn).createClaimable({ database, ...(o.email ? { email: o.email } : {}) }, deviceId(o.env));
     if (!r.ok && r.error.status === 400) throw new InitError(`No claimable database was made: ${r.error.message}`);
     const d = r.ok ? r.data : undefined;
     if (!d?.api_key || !d.database) {
@@ -329,7 +342,7 @@ async function initOnce(o: InitOptions): Promise<InitResult> {
     workspaceId = d.workspace_id;
     keySource = "project";
     if (folderKey && !dropped && claimable.state !== "refused") warnings.push(`The key that was in ${envFile} still works. If you don't need it any more, revoke it in the dashboard under API keys.`);
-    claimable = { state: "live", record: { database, workspace_id: d.workspace_id, expires_at: d.expires_at, claim_url: d.claim_url }, delete_if_empty_at: d.delete_if_empty_at };
+    claimable = { state: "live", record: { database, workspace_id: d.workspace_id, expires_at: d.expires_at, claim_url: d.claim_url, claim_email: d.claim_email }, delete_if_empty_at: d.delete_if_empty_at };
     // This is the only time the key and the link are shown, so they are saved
     // before anything else can fail.
     try {
@@ -472,9 +485,11 @@ async function initOnce(o: InitOptions): Promise<InitResult> {
             expires_at: standing === "live" ? claimable.record?.expires_at : undefined,
             delete_if_empty_at: standing === "live" ? claimable.delete_if_empty_at : undefined,
             claim_url: claimable.record?.claim_url,
+            claim_email: claimable.record?.claim_email,
+            emailed: created?.emailed,
             claimed_by: claimable.record?.claimed_by,
             limits: created?.limits,
-            tell_user: describeClaimable(claimable, o.viaAgent === true),
+            tell_user: announceClaimLink(created?.message, claimable, o.viaAgent === true),
           } as const,
         }
       : {}),

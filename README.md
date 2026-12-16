@@ -19,7 +19,7 @@ An agent told only "set up HydraDB" can follow [docs/prompt.md](docs/prompt.md) 
 
 Global: `--json` (machine output on stdout; progress on stderr), `-y/--yes`, `--help`, `--version`, `--dashboard-url`, `--base-url` (or `HYDRADB_DASHBOARD_URL`, `HYDRADB_BASE_URL`). `HYDRADB_CONFIG_DIR` moves `~/.hydradb`.
 
-`init` flags: `--agent <id>`, `--claimable`, `--account`, `--workspace`, `--database`, `--collection`, `--goal agent|knowledge|coding|explore` (`coding` skips the SDK), `--key-from-env` (cloud agents, or any shell where `HYDRADB_API_KEY` is already set: use that key, write no key anywhere), `--no-sdk`, `--dir`, `--force`.
+`init` flags: `--agent <id>`, `--claimable`, `--email <address>` (with `--claimable`), `--account`, `--workspace`, `--database`, `--collection`, `--goal agent|knowledge|coding|explore` (`coding` skips the SDK), `--key-from-env` (cloud agents, or any shell where `HYDRADB_API_KEY` is already set: use that key, write no key anywhere), `--no-sdk`, `--dir`, `--force`.
 
 ## Without a login
 
@@ -29,6 +29,7 @@ A **claimable database** is made without an account (`POST /databases/claimable`
 
 - The key goes in the env file like any other. The claim link is as good as ownership, so it stays out of the project: `~/.hydradb/claimable.json` (0600) keeps it under the key's id.
 - The request to make one is never repeated by itself, because a lost answer may mean that one was made.
+- `--email <address>` on `init --claimable` or `claim` makes the link for one person: the server emails it to them, and only that address can claim the database. Without it, anyone with the link can. The server writes the message for the person, and setup prints it as it is, so the chat and the email say the same.
 - Running `init` again keeps the database, shows the days left, and says when somebody claimed it. After the deadline it asks again, with the account first.
 - `--claimable --force` replaces the folder's key with a new claimable database's. `--account` moves the folder to the account, and prints the old database's claim link once more.
 - The hosted MCP server signs in to an account, so agents get the local launcher in such a folder: in `.mcp.json`, `.cursor/mcp.json`, `.vscode/mcp.json`, `.agents/mcp_config.json`, and for Codex in the project's `.codex/config.toml` as `hydradb-claimable` (Codex merges it with `~/.codex/config.toml` and refuses a server that has both a URL and a command). Windsurf has no settings per folder, so it gets only the rule until the database is claimed.

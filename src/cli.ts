@@ -126,6 +126,8 @@ Options:
   --goal <goal>         init: agent|knowledge|coding|explore (coding skips the SDK)
   --claimable           init: without an account, use a claimable database; it is
                         deleted at a deadline unless a person claims it
+  --email <address>     init --claimable, claim: only this person can claim the
+                        database, and the link is emailed to them too
   --account             init: use the HydraDB account (sign in first)
   --key-from-env        init: cloud agents; use HYDRADB_API_KEY from the environment, write no key
   --no-sdk              init: don't install the SDK
@@ -163,6 +165,8 @@ export async function run(argv: string[], io: Io): Promise<number> {
     else io.err(`hydradb: ${message}\n`);
     return code;
   };
+  // Without its address, the link would be for anyone: not what was asked.
+  if (flags.email !== undefined && !str(flags.email)?.trim()) return fail("--email needs an address, like --email name@example.com. Nothing was changed.");
   if (flags.version) {
     io.out(VERSION + "\n");
     return 0;
@@ -236,6 +240,7 @@ export async function run(argv: string[], io: Io): Promise<number> {
           // didn't open: it must run `login` itself, where the link is printed.
           loginIfNeeded: interactive ? doLogin : undefined,
           claimable: flags.claimable === true,
+          email: str(flags.email),
           account: flags.account === true,
           ask: interactive && io.prompt ? (q) => askAtTerminal(q, io) : undefined,
           viaAgent,
@@ -269,7 +274,7 @@ export async function run(argv: string[], io: Io): Promise<number> {
           key_from: c.from.apiKey,
           key_withheld: c.blocked,
           base_url: c.baseUrl,
-          ...(temp ? { claimable: { status: temp.state, expires_at: temp.record?.expires_at, claim_url: temp.record?.claim_url, claimed_by: temp.record?.claimed_by, tell_user: tempLines } } : {}),
+          ...(temp ? { claimable: { status: temp.state, expires_at: temp.record?.expires_at, claim_url: temp.record?.claim_url, claim_email: temp.record?.claim_email, claimed_by: temp.record?.claimed_by, tell_user: tempLines } } : {}),
           agents: tooling,
           project_keys: signIns(lg).flatMap((si) => si.project_keys ?? []).map((k) => ({ api_key_id: k.api_key_id, label: k.label, folder: display(k.folder, home, dir), created_at: k.created_at })),
         };
@@ -291,7 +296,7 @@ export async function run(argv: string[], io: Io): Promise<number> {
       case "claim": {
         const c = resolveCreds(dir, io.env, str(flags["base-url"]));
         if (!c.apiKey || c.from.apiKey === "login") return fail("This folder has no HydraDB key of its own, so there is nothing to claim. Run claim in the folder with the claimable database.");
-        const r = await newClaimLink(new HydraApi(c.baseUrl, c.apiKey, io.fetchFn), io.env, c.apiKey, viaAgent);
+        const r = await newClaimLink(new HydraApi(c.baseUrl, c.apiKey, io.fetchFn), io.env, c.apiKey, viaAgent, str(flags.email));
         if (!r.ok) return fail(r.message);
         emit(r.message, r);
         return 0;

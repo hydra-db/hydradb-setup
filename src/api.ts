@@ -16,7 +16,7 @@
  * Every response is an envelope: read `data`, errors in `error.code`.
  */
 import { BILLING_URL } from "./config";
-import type { CreatedClaimable, CurrentClaimable } from "./claimable";
+import type { CreatedClaimable, CurrentClaimable, NewClaimLink } from "./claimable";
 
 export type FetchFn = (url: string, init?: RequestInit) => Promise<Response>;
 
@@ -99,7 +99,7 @@ export class HydraApi {
   }
 
   /** Never repeated by itself: a create whose answer was lost may have been done. */
-  createClaimable(body: { database?: string }, device?: string) {
+  createClaimable(body: { database?: string; email?: string }, device?: string) {
     return this.request<CreatedClaimable>("POST", "/databases/claimable", { json: body, headers: device ? { "X-HydraDB-Device": device } : undefined });
   }
 
@@ -107,8 +107,9 @@ export class HydraApi {
     return this.request<CurrentClaimable>("GET", "/databases/claimable");
   }
 
-  newClaimLink() {
-    return this.request<{ database?: string; claim_url?: string; expires_at?: string; delete_if_empty_at?: string }>("POST", "/databases/claimable/link");
+  /** With an email, only that person can claim the database. Without, it stays as it was. */
+  newClaimLink(email?: string) {
+    return this.request<NewClaimLink>("POST", "/databases/claimable/link", { json: email ? { email } : {} });
   }
 
   listDatabases() {

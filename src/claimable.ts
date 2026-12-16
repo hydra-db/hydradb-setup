@@ -16,15 +16,25 @@ import { readText, writeAtomic } from "./fsutil";
 const DAY_MS = 24 * 60 * 60_000;
 const CLAIM_COMMAND = "npx -y @hydradb/setup@latest claim";
 
-/** POST /databases/claimable. */
-export type CreatedClaimable = {
+/** POST /databases/claimable/link. */
+export type NewClaimLink = {
   database?: string;
-  api_key?: string;
-  api_key_id?: string;
-  workspace_id?: string;
   claim_url?: string;
   expires_at?: string;
   delete_if_empty_at?: string;
+  /** The only address that can claim it. Absent: anyone with the link can. */
+  claim_email?: string;
+  /** Whether the link was sent to claim_email. */
+  emailed?: boolean;
+  /** For the person, in the same words as the email. */
+  message?: string;
+};
+
+/** POST /databases/claimable. */
+export type CreatedClaimable = NewClaimLink & {
+  api_key?: string;
+  api_key_id?: string;
+  workspace_id?: string;
   limits?: { usage_micros?: number; daily_queries?: number; daily_thinking_queries?: number };
 };
 
@@ -37,6 +47,8 @@ export type CurrentClaimable = {
   delete_if_empty_at?: string;
   deleted_empty?: boolean;
   claimed_by?: string;
+  /** The only address that can claim it, masked. */
+  claim_email?: string;
   documents?: number;
   memories?: number;
 };
@@ -47,6 +59,8 @@ export type ClaimableRecord = {
   workspace_id?: string;
   expires_at?: string;
   claim_url?: string;
+  /** The only address that can claim it. */
+  claim_email?: string;
   /** Set once the server said somebody claimed it. */
   claimed_by?: string;
 };
@@ -106,6 +120,9 @@ export async function lookUpClaimable(api: HydraApi, env: Env, apiKey: string): 
   const v = r.data;
   if (v?.status !== "live" && v?.status !== "claimed" && v?.status !== "expired") return { state: "unknown", record };
   const now: ClaimableRecord = { ...record, database: v.database ?? record?.database ?? "", expires_at: v.expires_at ?? record?.expires_at };
+  // The server masks it, so the one known here reads better.
+  if (v.claim_email) now.claim_email = record?.claim_email ?? v.claim_email;
+  else delete now.claim_email;
   if (v.status === "claimed") {
     now.claimed_by = v.claimed_by || "its new owner";
     delete now.claim_url;
@@ -149,9 +166,24 @@ export function describeClaimable(t: Claimable, viaAgent: boolean, now = Date.no
   if (left <= 0) return out;
   const emptyWhen = formatDeadline(t.delete_if_empty_at);
   if (emptyWhen) out.push(`It is empty. If nothing is added to it, it is deleted sooner, on ${emptyWhen}.`);
-  if (rec.claim_url) out.push(`To keep it, open this link and sign in: ${rec.claim_url}`, `${viaAgent ? "This link is for your user: show it to them now. " : ""}Anyone who has it can claim the database, so it doesn't belong in code, commits or pull requests.`);
+  if (rec.claim_url) {
+    const who = rec.claim_email
+      ? `Only ${rec.claim_email} can claim it, signed in with that address. Wrong address? \`${CLAIM_COMMAND} --email <address>\` makes a link for another one.`
+      : "Anyone who has it can claim the database, so it doesn't belong in code, commits or pull requests.";
+    out.push(`To keep it, open this link and sign in: ${rec.claim_url}`, `${viaAgent ? "This link is for your user: show it to them now. " : ""}${who}`);
+  }
   else out.push(`To keep it, run \`${CLAIM_COMMAND}\` for a link.`);
   return out;
+}
+
+/**
+ * A link that was just made, in the server's words: the email says the same, so
+ * the person recognises it. A server that sent none gets ours.
+ */
+export function announceClaimLink(message: string | undefined, t: Claimable, viaAgent: boolean): string[] {
+  if (!message?.trim()) return describeClaimable(t, viaAgent);
+  const lines = message.split("\n").filter((line) => line.trim());
+  return viaAgent ? ["Show your user this message now, as it is, and keep the link out of code, commits and pull requests:", ...lines] : lines;
 }
 
 /** "$25.00 of usage, 200 searches a day (20 of them thinking)", from what the server says is included. */
@@ -194,13 +226,13 @@ export function explainCreateFailure(e: ApiError): { why: string; sure: boolean;
 }
 
 /** `claim`: a new link for the database this key belongs to. The one before it stops working. */
-export async function newClaimLink(api: HydraApi, env: Env, apiKey: string, viaAgent: boolean): Promise<{ ok: boolean; message: string; claim_url?: string; expires_at?: string; claimed_by?: string }> {
-  const r = await api.newClaimLink();
+export async function newClaimLink(api: HydraApi, env: Env, apiKey: string, viaAgent: boolean, email?: string): Promise<{ ok: boolean; message: string; claim_url?: string; expires_at?: string; claim_email?: string; emailed?: boolean; claimed_by?: string }> {
+  const r = await api.newClaimLink(email);
   if (r.ok && r.data?.claim_url) {
-    const rec: ClaimableRecord = { ...claimableRecord(env, apiKey), database: r.data.database ?? "", expires_at: r.data.expires_at, claim_url: r.data.claim_url };
+    const rec: ClaimableRecord = { ...claimableRecord(env, apiKey), database: r.data.database ?? "", expires_at: r.data.expires_at, claim_url: r.data.claim_url, claim_email: r.data.claim_email };
     saveClaimable(env, apiKey, rec);
-    const lines = describeClaimable({ state: "live", record: rec, delete_if_empty_at: r.data.delete_if_empty_at }, viaAgent);
-    return { ok: true, message: [...lines, "Links made before this one no longer work."].join("\n"), claim_url: rec.claim_url, expires_at: rec.expires_at };
+    const lines = announceClaimLink(r.data.message, { state: "live", record: rec, delete_if_empty_at: r.data.delete_if_empty_at }, viaAgent);
+    return { ok: true, message: [...lines, "Links made before this one no longer work."].join("\n"), claim_url: rec.claim_url, expires_at: rec.expires_at, claim_email: rec.claim_email, emailed: r.data.emailed };
   }
   if (r.ok) return { ok: false, message: "HydraDB sent no link. Run the command again." };
   if (r.error.code === "DATABASE_ALREADY_CLAIMED") {
@@ -212,6 +244,7 @@ export async function newClaimLink(api: HydraApi, env: Env, apiKey: string, viaA
     saveClaimable(env, apiKey, rec);
     return { ok: true, message: describeClaimable({ state: "claimed", record: rec }, viaAgent)[0]!, claimed_by };
   }
+  if (r.error.status === 400) return { ok: false, message: `No link was made, and the old one still works: ${r.error.message}` };
   if (r.error.code === "NOT_A_CLAIMABLE_DATABASE") return { ok: false, message: "This folder's database isn't claimable: it already belongs to a workspace, so there is nothing to claim." };
   if (r.error.status === 404) return { ok: false, message: "This HydraDB server has no claimable databases, so there is nothing to claim." };
   return { ok: false, message: r.error.explain };

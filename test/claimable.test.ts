@@ -26,6 +26,7 @@ const refusal = (status: number, code: string, detail: Record<string, unknown> =
 /** A HydraDB with claimable databases. `on` replaces single answers. */
 function server(on: { create?: Reply | "lost"; current?: Reply; link?: Reply } = {}) {
   const bodies: Record<string, unknown>[] = [];
+  const linkBodies: Record<string, unknown>[] = [];
   let made = 0;
   const ff = fakeFetch({
     "POST /databases/claimable": (_u, init) => {
@@ -45,12 +46,15 @@ function server(on: { create?: Reply | "lost"; current?: Reply; link?: Reply } =
       };
     },
     "GET /databases/claimable": () => on.current ?? { status: 200, body: { status: "live", database: "support-bot", expires_at: inDays(30), documents: 0, memories: 0 } },
-    "POST /databases/claimable/link": () => on.link ?? { status: 200, body: { database: "support-bot", claim_url: `${LINK}-new`, expires_at: inDays(30) } },
+    "POST /databases/claimable/link": (_u, init) => {
+      linkBodies.push(JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>);
+      return on.link ?? { status: 200, body: { database: "support-bot", claim_url: `${LINK}-new`, expires_at: inDays(30) } };
+    },
     "GET /databases/status": () => ({ status: 200, body: { data: { infra: { ready_for_ingestion: true } } } }),
     "GET /databases": () => ({ status: 200, body: { data: {} } }),
     "POST /cli/keys": () => ({ status: 201, body: { data: { api_key_id: "hdb_live_PROJ0001", full_api_key: FOLDER_KEY, label: "app on mbp" } } }),
   });
-  return { ...ff, bodies, creates: () => bodies.length };
+  return { ...ff, bodies, linkBodies, creates: () => bodies.length };
 }
 
 type S = ReturnType<typeof sandbox>;
@@ -648,4 +652,54 @@ test("a missing deadline, or one that has passed, doesn't break the words", () =
   assert.match(describeClaimable({ state: "live", record: { database: "d" } }, true)[0]!, /deleted at its deadline/);
   assert.equal(describeClaimable({ state: "unknown", record: { database: "d", expires_at: inDays(-2), claim_url: LINK } }, true).length, 1, "no link to a deleted database");
   assert.deepEqual(describeClaimable({ state: "none" }, true), []);
+});
+
+const FOR_SAM = `Your HydraDB database is ready. Claim it to keep it, for free:\n${LINK}\n\nIf nobody claims it by January 15, 2027, it is deleted with everything in it.\nSign in as sam@acme.com to claim it. Nobody else can.\nWe also emailed you this link.`;
+const emailed = { database: "support-bot", claim_url: LINK, expires_at: inDays(30), claim_email: "sam@acme.com", emailed: true, message: FOR_SAM };
+
+test("--email: only that person can claim it, and the chat gets the words of the email", async (t) => {
+  const s = sandbox(); t.after(s.cleanup);
+  const ff = server({ create: { status: 201, body: { ...emailed, api_key: TKEY, workspace_id: "tmp1" } } });
+  const r = await cli(s, [...start, "--claimable", "--email", "sam@acme.com"], ff.fn);
+  assert.equal(r.code, 0, r.all);
+  assert.deepEqual(ff.bodies, [{ database: "support-bot", email: "sam@acme.com" }]);
+  assert.ok(r.out.includes(FOR_SAM.replace("\n\n", "\n")), r.out);
+  assert.match(r.out, /Show your user this message now, as it is/);
+  assert.doesNotMatch(r.out, /Anyone/);
+  assert.equal((Object.values(records(s))[0] as { claim_email?: string }).claim_email, "sam@acme.com");
+  // Later on, the server only says a masked address.
+  const st = await cli(s, ["status"], server({ current: { status: 200, body: { status: "live", database: "support-bot", expires_at: inDays(29), claim_email: "s***@acme.com" } } }).fn);
+  assert.match(st.out, /Only sam@acme\.com can claim it/);
+  const json = JSON.parse((await cli(s, ["status", "--json"], server().fn)).out);
+  assert.equal(json.claimable.claim_email, undefined, "the server says anyone can now");
+  // The folder keeps its database, so another address needs a new link.
+  const again = await cli(s, [...start, "--claimable", "--email", "eve@acme.com"], server().fn);
+  assert.match(again.out, /--email changed nothing.*claim --email eve@acme\.com/);
+});
+
+test("claim --email: sends the address, and shows what the server wrote", async (t) => {
+  const s = await withClaimable(t);
+  const ff = server({ link: { status: 200, body: emailed } });
+  const r = await cli(s, ["claim", "--email", "sam@acme.com", "--json"], ff.fn);
+  const got = JSON.parse(r.out);
+  assert.deepEqual([ff.linkBodies, got.claim_email, got.emailed], [[{ email: "sam@acme.com" }], "sam@acme.com", true]);
+  assert.ok(got.message.includes("Sign in as sam@acme.com to claim it. Nobody else can."));
+  const plain = server();
+  await cli(s, ["claim"], plain.fn);
+  assert.deepEqual(plain.linkBodies, [{}]);
+  const bad = await cli(s, ["claim", "--email", "sam"], server({ link: refusal(400, "BAD_REQUEST") }).fn);
+  assert.equal(bad.code, 1);
+  assert.match(bad.err, /the old one still works/);
+});
+
+test("--email with no address, or without --claimable, changes nothing", async (t) => {
+  const s = sandbox(); t.after(s.cleanup);
+  for (const argv of [[...start, "--claimable", "--email"], [...start, "--claimable", "--email="], [...start, "--email", "sam@acme.com"], ["claim", "--email"]]) {
+    const ff = server();
+    const r = await cli(s, argv, ff.fn);
+    assert.equal(r.code, 1, argv.join(" "));
+    assert.match(r.err, /--email/);
+    assert.equal(ff.calls.length, 0);
+  }
+  assert.deepEqual(fs.readdirSync(s.dir), []);
 });
