@@ -32,7 +32,7 @@ export type ApiError = {
 
 export type ApiResult<T> = { ok: true; status: number; data: T } | { ok: false; error: ApiError };
 
-export const USER_AGENT = "hydradb-cli/0.3.0";
+export const USER_AGENT = "hydradb-cli/0.3.1";
 
 export class HydraApi {
   constructor(

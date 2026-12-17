@@ -1,7 +1,7 @@
 {
   "name": "@hydradb/setup",
-  "version": "0.3.0",
-  "description": "Set up HydraDB in a project and in your coding agent: browser sign-in, .env.local, SDK, MCP, skills.",
+  "version": "0.3.1",
+  "description": "Set up HydraDB in a project and in your coding agent, with no account needed first: makes a claimable database and a key, then adds the SDK, MCP and skills.",
   "license": "Apache-2.0",
   "type": "commonjs",
   "bin": {
