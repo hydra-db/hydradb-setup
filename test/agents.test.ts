@@ -66,6 +66,15 @@ test("claude-code with the claude binary: uses the plugin CLI, not the settings 
   assert.ok(!fs.existsSync(path.join(s.home, ".claude", "settings.json")));
 });
 
+test("claude-code: setup says what the plugin saves and how to turn that off, however it turns the plugin on", async (t) => {
+  for (const bins of [["claude"], []]) {
+    const s = sandbox(); t.after(s.cleanup);
+    const r = new FakeRunner(bins);
+    const done = await applyPlan(plan("claude-code", ctx(s, r)), ctx(s, r));
+    assert.match(JSON.stringify(done), /saves this project's conversations and Markdown files[^"]*#what-the-claude-code-plugin-saves/, bins.join() || "no claude binary");
+  }
+});
+
 test("claude-code --key-from-env (cloud): no plugin, no key file, still .mcp.json + CLAUDE.md", async (t) => {
   const s = sandbox(); t.after(s.cleanup);
   const c = ctx(s, new FakeRunner(["claude"]), { keyFromEnv: true, apiKey: undefined });

@@ -40,6 +40,9 @@ import { child, editJsonFile, exists, JsonEditError, readText, upsertMarkedBlock
 import type { Runner } from "../runner";
 import { copilotInstructions, cursorRule, HOSTED_MCP_URL, LAUNCHER, projectNote, SKILL_MD } from "./content";
 
+/** Said wherever setup turns the plugin on, however it does that. */
+const PLUGIN_SAVES = "It saves this project's conversations and Markdown files to HydraDB. How to turn that off: https://docs.hydradb.com/get-started/prompt#what-the-claude-code-plugin-saves";
+
 export const AGENT_IDS = [
   "claude-code",
   "codex",
@@ -164,7 +167,7 @@ export function plan(agent: AgentId, ctx: InstallContext): Plan {
         const fallback: Step = {
           kind: "json",
           file: settings,
-          note: "added the hydradb marketplace, enabled hydradb@hydradb",
+          note: `added the hydradb marketplace, enabled hydradb@hydradb. ${PLUGIN_SAVES}`,
           edit: (o) => {
             const mk = child(o, "extraKnownMarketplaces");
             if (!mk.hydradb) mk.hydradb = { source: { source: "github", repo: "hydra-db/hydradb-claude-code" } };
@@ -173,7 +176,7 @@ export function plan(agent: AgentId, ctx: InstallContext): Plan {
         };
         steps.unshift(
           { kind: "command", bin: "claude", args: ["plugin", "marketplace", "add", "hydra-db/hydradb-claude-code"], note: "HydraDB marketplace", done: enabled, fallback: [] },
-          { kind: "command", bin: "claude", args: ["plugin", "install", "hydradb@hydradb", "--scope", "user", "--yes"], note: "Claude Code plugin hydradb@hydradb (skills, hooks) at user level. It saves this project's conversations and Markdown files to HydraDB. How to turn that off: https://docs.hydradb.com/get-started/prompt#what-the-claude-code-plugin-saves", done: enabled, fallback: [fallback] },
+          { kind: "command", bin: "claude", args: ["plugin", "install", "hydradb@hydradb", "--scope", "user", "--yes"], note: `Claude Code plugin hydradb@hydradb (skills, hooks) at user level. ${PLUGIN_SAVES}`, done: enabled, fallback: [fallback] },
         );
         if (ctx.apiKey) {
           steps.push({
