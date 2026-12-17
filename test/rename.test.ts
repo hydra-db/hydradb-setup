@@ -45,28 +45,10 @@ test("no stale unscoped package references remain", () => {
   }
 });
 
-test("the setup page says to use --key-from-env when a key is already set", () => {
-  const prompt = fs.readFileSync(path.join(ROOT, "docs", "prompt.md"), "utf8");
-  assert.match(prompt, /`login` isn't needed when `HYDRADB_API_KEY` is already set.*`init --key-from-env/);
-});
-
-test("the setup page reads as documentation, so cautious agents don't refuse it as injected orders", () => {
-  const prompt = fs.readFileSync(path.join(ROOT, "docs", "prompt.md"), "utf8");
-  assert.doesNotMatch(prompt, /you are (a|an|the) /i);
-  assert.doesNotMatch(prompt, /follow these steps/i);
-});
-
-test("the setup page goes all the way to a first query", () => {
-  const prompt = fs.readFileSync(path.join(ROOT, "docs", "prompt.md"), "utf8");
-  for (const call of [/await client\.query\(/, /= client\.query\(/, /^hydradb query /m]) assert.match(prompt, call);
-  assert.doesNotMatch(prompt, /pip install hydradb-cli/, "PyPI has an old CLI");
-});
-
-test("the onboarding prompt works with no ids and lists every --agent id", async () => {
-  const prompt = fs.readFileSync(path.join(ROOT, "docs", "prompt.md"), "utf8");
-  assert.match(prompt, /creates a database named `my-first-db`/);
-  const { AGENT_IDS } = await import("../src/agents/index.js");
-  for (const id of AGENT_IDS) assert.match(prompt, new RegExp("`" + id + "`"), id);
+test("what setup prints informs, so cautious agents don't refuse it as injected orders", () => {
+  for (const f of files(path.join(ROOT, "src"))) {
+    assert.doesNotMatch(fs.readFileSync(f, "utf8"), /["'`][^"'`\n]*\b(show|tell|give) (your|the) user\b/i, path.relative(ROOT, f));
+  }
 });
 
 test("packing builds dist first, so a package made from a clean checkout can start", () => {

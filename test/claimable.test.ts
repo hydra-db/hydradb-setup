@@ -133,7 +133,7 @@ test("--claimable: key in the env file, link outside the project, both private, 
   const obj = JSON.parse(r.out);
   assert.equal(obj.claimable.status, "created");
   assert.equal(obj.claimable.claim_url, LINK);
-  assert.match(obj.claimable.tell_user.join("\n"), /30 days left[\s\S]*claim#link-one[\s\S]*This link is for your user: show it to them now/);
+  assert.match(obj.claimable.tell_user.join("\n"), /30 days left[\s\S]*claim#link-one[\s\S]*This link belongs to the user, who may not see this output/);
 });
 
 test("the human output names the deadline, the link and what the server includes", async (t) => {
@@ -141,7 +141,7 @@ test("the human output names the deadline, the link and what the server includes
   const r = await cli(s, [...start, "--claimable"], server().fn);
   assert.match(r.out, /✓ Claimable database created: support-bot/);
   assert.match(r.out, /HYDRADB_API_KEY in \.env\.local: the claimable database's key \(not displayed\)/);
-  assert.match(r.out, /This link is for your user: show it to them now\. Anyone who has it can claim the database, so it doesn't belong in code/);
+  assert.match(r.out, /This link belongs to the user, who may not see this output\. Anyone who has it can claim the database, so it doesn't belong in code/);
   assert.match(r.out, /Included: \$25\.00 of usage, 200 searches a day \(20 in thinking mode\)/);
 });
 
@@ -150,7 +150,7 @@ test("a person at their own terminal isn't told to show the link to a user", asy
   const r = await cli(s, [...start, "--claimable"], server().fn, { answers: [] });
   assert.match(r.out, /claim#link-one/);
   assert.match(r.out, /Anyone who has it can claim the database/);
-  assert.doesNotMatch(r.out, /your user/);
+  assert.doesNotMatch(r.out, /the user/);
 });
 
 test("a computer names itself when it asks for one, always the same way, and nowhere else", async (t) => {
@@ -665,7 +665,7 @@ test("--email: only that person can claim it, and the chat gets the words of the
   assert.equal(r.code, 0, r.all);
   assert.deepEqual(ff.bodies, [{ database: "support-bot", email: "sam@acme.com" }]);
   assert.ok(r.out.includes(FOR_SAM.replace("\n\n", "\n")), r.out);
-  assert.match(r.out, /Show your user this message now, as it is/);
+  assert.match(r.out, /A message for the user, who may not see this output/);
   assert.doesNotMatch(r.out, /Anyone/);
   assert.equal((Object.values(records(s))[0] as { claim_email?: string }).claim_email, "sam@acme.com");
   // Later on, the server only says a masked address.

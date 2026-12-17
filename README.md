@@ -2,7 +2,7 @@
 
 `npx -y @hydradb/setup@latest <command>` sets up HydraDB in a project and in the user's coding agent. It is what the dashboard's "paste this into your agent" prompt runs. Node 18+, no runtime dependencies.
 
-An agent told only "set up HydraDB" can follow [docs/prompt.md](docs/prompt.md) (published at https://docs.hydradb.com/get-started/prompt.md) with no ids and no account. `init --claimable` makes a database at once, which a person claims later to keep it. Or `login` opens the sign-in page, which signs the user up if needed, picks their workspace and creates the database `my-first-db`; `init` then reads both from the login.
+An agent told only "set up HydraDB" can follow the [setup guide](https://docs.hydradb.com/get-started/prompt.md) with no ids and no account. `init --claimable` makes a database at once, which a person claims later to keep it. Or `login` opens the sign-in page, which signs the user up if needed, picks their workspace and creates the database `my-first-db`; `init` then reads both from the login.
 
 ## Commands
 
@@ -74,4 +74,4 @@ npm run typecheck
 npm run build       # dist/
 ```
 
-`docs/prompt.md` is the hosted setup page the dashboard prompt points at. Keep it written as documentation, not as orders to an agent: some agents refuse a web page that gives them orders.
+The dashboard points at the setup guide, `get-started/prompt.md`, and hydradb.com at the shorter `agents.mdx`. Both are in [hydra-db/mintlify-docs](https://github.com/hydra-db/mintlify-docs), and only there. A new `--agent` id or a changed command needs a change to that page too. The guide and what this tool prints are written as information, not as orders to an agent: some agents refuse text from outside that gives them orders.

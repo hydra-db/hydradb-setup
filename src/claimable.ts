@@ -170,7 +170,7 @@ export function describeClaimable(t: Claimable, viaAgent: boolean, now = Date.no
     const who = rec.claim_email
       ? `Only ${rec.claim_email} can claim it, signed in with that address. Wrong address? \`${CLAIM_COMMAND} --email <address>\` makes a link for another one.`
       : "Anyone who has it can claim the database, so it doesn't belong in code, commits or pull requests.";
-    out.push(`To keep it, open this link and sign in: ${rec.claim_url}`, `${viaAgent ? "This link is for your user: show it to them now. " : ""}${who}`);
+    out.push(`To keep it, open this link and sign in: ${rec.claim_url}`, `${viaAgent ? "This link belongs to the user, who may not see this output. " : ""}${who}`);
   }
   else out.push(`To keep it, run \`${CLAIM_COMMAND}\` for a link.`);
   return out;
@@ -183,7 +183,7 @@ export function describeClaimable(t: Claimable, viaAgent: boolean, now = Date.no
 export function announceClaimLink(message: string | undefined, t: Claimable, viaAgent: boolean): string[] {
   if (!message?.trim()) return describeClaimable(t, viaAgent);
   const lines = message.split("\n").filter((line) => line.trim());
-  return viaAgent ? ["Show your user this message now, as it is, and keep the link out of code, commits and pull requests:", ...lines] : lines;
+  return viaAgent ? ["A message for the user, who may not see this output. Its link belongs to them, not in code, commits or pull requests:", ...lines] : lines;
 }
 
 /** "$25.00 of usage, 200 searches a day (20 of them thinking)", from what the server says is included. */
