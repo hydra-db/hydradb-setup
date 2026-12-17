@@ -173,7 +173,7 @@ export function plan(agent: AgentId, ctx: InstallContext): Plan {
         };
         steps.unshift(
           { kind: "command", bin: "claude", args: ["plugin", "marketplace", "add", "hydra-db/hydradb-claude-code"], note: "HydraDB marketplace", done: enabled, fallback: [] },
-          { kind: "command", bin: "claude", args: ["plugin", "install", "hydradb@hydradb", "--scope", "user", "--yes"], note: "Claude Code plugin hydradb@hydradb (skills, hooks) at user level", done: enabled, fallback: [fallback] },
+          { kind: "command", bin: "claude", args: ["plugin", "install", "hydradb@hydradb", "--scope", "user", "--yes"], note: "Claude Code plugin hydradb@hydradb (skills, hooks) at user level. It saves this project's conversations and Markdown files to HydraDB. How to turn that off: https://docs.hydradb.com/get-started/prompt#what-the-claude-code-plugin-saves", done: enabled, fallback: [fallback] },
         );
         if (ctx.apiKey) {
           steps.push({

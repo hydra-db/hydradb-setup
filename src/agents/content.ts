@@ -26,7 +26,7 @@ HydraDB stores memories (preferences, decisions, facts) and knowledge (documents
 - Recall: \`POST /query\` with \`database\`, \`collection\`, \`query\`, \`type: "memory"\` or \`"all"\`.
 - Indexing is asynchronous: poll \`GET /context/status\` before relying on a new memory.
 
-Full reference for agents: https://docs.hydradb.com/AGENTS.md
+Full reference for agents: https://docs.hydradb.com/llms.txt
 
 ## When something fails
 Run \`npx -y @hydradb/setup@latest doctor\`. It checks the key, the database and a store-then-recall round trip, and explains 401/402/404 errors in plain words.
@@ -39,8 +39,8 @@ const CLAIMABLE_NOTE = `
 export function projectNote(database: string, claimable = false, mcp = ""): string {
   return `## HydraDB
 This project uses HydraDB (database \`${database}\`) for memory and retrieval.
-- Key: \`HYDRADB_API_KEY\` from the environment or \`.env.local\`. Never print, log or commit it.
-- Docs for agents: https://docs.hydradb.com/AGENTS.md
+- Key: \`HYDRADB_API_KEY\` from the environment, \`.env.local\`, or \`.env\` in a Python project. Never print, log or commit it.
+- Docs for agents: https://docs.hydradb.com/llms.txt
 - Check the setup: \`npx -y @hydradb/setup@latest doctor\`${mcp ? `\n- ${mcp}` : ""}${claimable ? CLAIMABLE_NOTE : ""}`;
 }
 
