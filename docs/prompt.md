@@ -31,7 +31,7 @@ A claimable database works at once, with no account. A person claims it later to
 npx -y @hydradb/setup@latest init -y --agent <id> --claimable
 ```
 
-- **What it includes:** 30 days, $25 of usage and the same number of searches a day as the free plan, with one database. Connectors and code search need an owner. Setup prints the current numbers and the exact deadline.
+- **What it includes:** 30 days, $25 of usage, 1,000 searches a day (100 of them in thinking mode) and one database. Connectors and code search need an owner. Setup prints the current numbers and the exact deadline.
 - **Keeping it:** setup prints a claim link. The user opens it, signs in or signs up, and confirms. The database becomes a workspace in their account, with the same data and the same key. What is left of the $25 stays usable until the same date; claiming doesn't start a new credit. After that, the workspace is read-only until it has a plan. Each person gets free credit once: someone who already had theirs, or who signs in with a throwaway email address, keeps the data and the key but not the credit. The claim page says so before they confirm.
 - **If nobody claims it:** it is deleted with its data at the deadline, and its key stops working. One that nothing was ever added to is deleted sooner, after 10 days. The test note that `doctor` stores doesn't count. Setup shows both dates.
 - **The claim link is for the user,** to see right away in the chat with them, without having to ask for it. Setup prints a short message with the link and the dates, ready to show as it is. Anyone who has the link can claim the database, unless it was made for an email address, so it doesn't belong in code, a commit, a pull request or a log.

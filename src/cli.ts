@@ -23,7 +23,7 @@ import { describeClaimable, lookUpClaimable, newClaimLink, claimableRecord } fro
 import { RealRunner, type Runner } from "./runner";
 import { HydraApi, type FetchFn } from "./api";
 
-export const VERSION = "0.3.0";
+export const VERSION = "0.3.1";
 
 type Flags = Record<string, string | boolean>;
 
