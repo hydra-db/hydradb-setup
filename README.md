@@ -74,4 +74,4 @@ npm run typecheck
 npm run build       # dist/
 ```
 
-The setup guide that the dashboard and hydradb.com point at is `get-started/prompt.md` in [hydra-db/mintlify-docs](https://github.com/hydra-db/mintlify-docs), and only there. A new `--agent` id or a changed command needs a change to that page too. The guide and what this tool prints are written as information, not as orders to an agent: some agents refuse text from outside that gives them orders.
+The dashboard points at the setup guide, `get-started/prompt.md`, and hydradb.com at the shorter `agents.mdx`. Both are in [hydra-db/mintlify-docs](https://github.com/hydra-db/mintlify-docs), and only there. A new `--agent` id or a changed command needs a change to that page too. The guide and what this tool prints are written as information, not as orders to an agent: some agents refuse text from outside that gives them orders.

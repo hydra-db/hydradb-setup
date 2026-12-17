@@ -41,7 +41,7 @@ import type { Runner } from "../runner";
 import { copilotInstructions, cursorRule, HOSTED_MCP_URL, LAUNCHER, projectNote, SKILL_MD } from "./content";
 
 /** Said wherever setup turns the plugin on, however it does that. */
-const PLUGIN_SAVES = "It saves this project's conversations and Markdown files to HydraDB. How to turn that off: https://docs.hydradb.com/get-started/prompt#what-the-claude-code-plugin-saves";
+const PLUGIN_SAVES = "It saves this project's conversations and Markdown files to HydraDB, and searches HydraDB with each prompt. How to turn that off: https://docs.hydradb.com/get-started/prompt#what-the-claude-code-plugin-saves";
 
 export const AGENT_IDS = [
   "claude-code",
