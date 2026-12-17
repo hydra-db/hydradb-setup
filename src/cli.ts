@@ -19,15 +19,15 @@ import { resolveCreds } from "./creds";
 import { detectTooling, AGENT_IDS } from "./agents";
 import { readLink } from "./project";
 import { runUnlink } from "./unlink";
-import { describeTemporary, lookUpTemporary, newClaimLink, temporaryRecord } from "./temporary";
+import { describeClaimable, lookUpClaimable, newClaimLink, claimableRecord } from "./claimable";
 import { RealRunner, type Runner } from "./runner";
 import { HydraApi, type FetchFn } from "./api";
 
-export const VERSION = "0.2.0";
+export const VERSION = "0.3.0";
 
 type Flags = Record<string, string | boolean>;
 
-const BOOLEAN = new Set(["json", "yes", "help", "version", "force", "key-from-env", "no-sdk", "no-browser", "revoke", "temporary", "account"]);
+const BOOLEAN = new Set(["json", "yes", "help", "version", "force", "key-from-env", "no-sdk", "no-browser", "revoke", "claimable", "account"]);
 const SHORT: Record<string, string> = { y: "yes", h: "help", v: "version" };
 
 export function parseArgs(argv: string[]): { cmd?: string; flags: Flags; rest: string[] } {
@@ -58,16 +58,16 @@ export function parseArgs(argv: string[]): { cmd?: string; flags: Flags; rest: s
 const EXIT_PENDING = 2;
 
 const CHOICES = {
-  temporary: { label: "Try it now, no sign-up", description: "A temporary database. It is deleted at a deadline unless you claim it." },
+  claimable: { label: "Try it now, no sign-up", description: "A claimable database. It is deleted at a deadline unless you claim it." },
   account: { label: "Use my HydraDB account", description: "Opens one sign-in. Also creates an account if you don't have one." },
 } as const;
 
 /** The better way on comes first: without a database yet, trying it; after one was lost, the account. */
-function choiceOrder(q: StartChoice): ("temporary" | "account")[] {
-  return q.expired ? ["account", "temporary"] : ["temporary", "account"];
+function choiceOrder(q: StartChoice): ("claimable" | "account")[] {
+  return q.expired ? ["account", "claimable"] : ["claimable", "account"];
 }
 
-async function askAtTerminal(q: StartChoice, io: Io): Promise<"temporary" | "account"> {
+async function askAtTerminal(q: StartChoice, io: Io): Promise<"claimable" | "account"> {
   const order = choiceOrder(q);
   io.err(`${q.message}\n\n`);
   order.forEach((id, i) => io.err(`  ${i + 1}. ${CHOICES[id].label}${i ? "" : "  (recommended)"}\n     ${CHOICES[id].description}\n`));
@@ -111,7 +111,7 @@ Commands:
   status    Show what's linked here and who is signed in
   mcp       Start the HydraDB MCP server with this folder's key (fallback for agents
             that can't use the hosted server with browser sign-in)
-  claim     Get a link with which a person makes this folder's temporary database
+  claim     Get a link with which a person makes this folder's claimable database
             theirs. The link before it stops working
   unlink    Revoke this folder's own key and remove it from .env.local (the
             computer stays signed in; other folders keep working)
@@ -124,8 +124,10 @@ Options:
   --database <name>     login/init: database from the dashboard prompt
   --collection <name>   init: default collection
   --goal <goal>         init: agent|knowledge|coding|explore (coding skips the SDK)
-  --temporary           init: without an account, use a temporary database; it is
+  --claimable           init: without an account, use a claimable database; it is
                         deleted at a deadline unless a person claims it
+  --email <address>     init --claimable, claim: only this person can claim the
+                        database, and the link is emailed to them too
   --account             init: use the HydraDB account (sign in first)
   --key-from-env        init: cloud agents; use HYDRADB_API_KEY from the environment, write no key
   --no-sdk              init: don't install the SDK
@@ -163,6 +165,8 @@ export async function run(argv: string[], io: Io): Promise<number> {
     else io.err(`hydradb: ${message}\n`);
     return code;
   };
+  // Without its address, the link would be for anyone: not what was asked.
+  if (flags.email !== undefined && !str(flags.email)?.trim()) return fail("--email needs an address, like --email name@example.com. Nothing was changed.");
   if (flags.version) {
     io.out(VERSION + "\n");
     return 0;
@@ -192,6 +196,9 @@ export async function run(argv: string[], io: Io): Promise<number> {
     const o = loginOptions(force);
     return login({ ...o, startWaiter: o.interactive ? undefined : () => spawnWaiter(io.env) });
   };
+
+  // With no terminal, or with --json, an agent reads the output before the person does.
+  const viaAgent = !io.isTTY || json;
 
   try {
     switch (cmd) {
@@ -232,16 +239,18 @@ export async function run(argv: string[], io: Io): Promise<number> {
           // An agent driving init with -y/--json can't approve a browser it
           // didn't open: it must run `login` itself, where the link is printed.
           loginIfNeeded: interactive ? doLogin : undefined,
-          temporary: flags.temporary === true,
+          claimable: flags.claimable === true,
+          email: str(flags.email),
           account: flags.account === true,
           ask: interactive && io.prompt ? (q) => askAtTerminal(q, io) : undefined,
+          viaAgent,
           log: say,
         });
         emit(formatInit(r, readLogin(io.env)?.workspace_name), r);
         return 0;
       }
       case "doctor": {
-        const r = await runDoctor({ dir, env: io.env, fetchFn: io.fetchFn, baseFlag: str(flags["base-url"]) });
+        const r = await runDoctor({ dir, env: io.env, fetchFn: io.fetchFn, baseFlag: str(flags["base-url"]), viaAgent });
         emit(formatDoctor(r), r);
         return r.ok ? 0 : 1;
       }
@@ -250,10 +259,10 @@ export async function run(argv: string[], io: Io): Promise<number> {
         const lg = readLogin(io.env);
         const link = readLink(dir);
         const tooling = detectTooling(dir, home);
-        // Only for a key this computer knows as a temporary one: status stays offline otherwise.
-        const known = temporaryRecord(io.env, c.apiKey);
-        const temp = known && !known.claimed_by ? await lookUpTemporary(new HydraApi(c.baseUrl, c.apiKey!, io.fetchFn), io.env, c.apiKey!) : undefined;
-        const tempLines = !temp ? [] : temp.state === "expired" ? ["This database was temporary, and it was deleted because nobody claimed it. Run init again for a new start."] : describeTemporary(temp);
+        // Only for a key this computer knows as a claimable one: status stays offline otherwise.
+        const known = claimableRecord(io.env, c.apiKey);
+        const temp = known && !known.claimed_by ? await lookUpClaimable(new HydraApi(c.baseUrl, c.apiKey!, io.fetchFn), io.env, c.apiKey!) : undefined;
+        const tempLines = !temp ? [] : temp.state === "expired" ? ["This database was deleted because nobody claimed it. Run init again for a new start."] : describeClaimable(temp, viaAgent);
         const obj = {
           ok: true,
           signed_in: !!lg,
@@ -265,7 +274,7 @@ export async function run(argv: string[], io: Io): Promise<number> {
           key_from: c.from.apiKey,
           key_withheld: c.blocked,
           base_url: c.baseUrl,
-          ...(temp ? { temporary: { status: temp.state, expires_at: temp.record?.expires_at, claim_url: temp.record?.claim_url, claimed_by: temp.record?.claimed_by, tell_user: tempLines } } : {}),
+          ...(temp ? { claimable: { status: temp.state, expires_at: temp.record?.expires_at, claim_url: temp.record?.claim_url, claim_email: temp.record?.claim_email, claimed_by: temp.record?.claimed_by, tell_user: tempLines } } : {}),
           agents: tooling,
           project_keys: signIns(lg).flatMap((si) => si.project_keys ?? []).map((k) => ({ api_key_id: k.api_key_id, label: k.label, folder: display(k.folder, home, dir), created_at: k.created_at })),
         };
@@ -286,8 +295,8 @@ export async function run(argv: string[], io: Io): Promise<number> {
       }
       case "claim": {
         const c = resolveCreds(dir, io.env, str(flags["base-url"]));
-        if (!c.apiKey || c.from.apiKey === "login") return fail("This folder has no HydraDB key of its own, so there is nothing to claim. Run claim in the folder with the temporary database.");
-        const r = await newClaimLink(new HydraApi(c.baseUrl, c.apiKey, io.fetchFn), io.env, c.apiKey);
+        if (!c.apiKey || c.from.apiKey === "login") return fail("This folder has no HydraDB key of its own, so there is nothing to claim. Run claim in the folder with the claimable database.");
+        const r = await newClaimLink(new HydraApi(c.baseUrl, c.apiKey, io.fetchFn), io.env, c.apiKey, viaAgent, str(flags.email));
         if (!r.ok) return fail(r.message);
         emit(r.message, r);
         return 0;
@@ -368,23 +377,23 @@ export async function run(argv: string[], io: Io): Promise<number> {
   } catch (err) {
     if (err instanceof LoginPending) {
       const { link, user_code, expires_at } = err.request;
-      const next = "Show the user the link and the code. Then run the same login command again: it waits for their approval and finishes the sign-in.";
+      const next = "The link and the code are for the user, who can approve on any device. The same login command, run again, waits for their approval and finishes the sign-in.";
       if (json) io.out(JSON.stringify({ ok: false, pending: true, link, code: user_code, expires_at: new Date(expires_at).toISOString(), next }, null, 2) + "\n");
       else io.err(`Not approved yet. ${next}\n`);
       return EXIT_PENDING;
     }
     if (err instanceof WindowPending) {
-      const next = "Ask the user to approve in the browser window that is open. Then run the same login command again: it finishes the sign-in without opening another window. Only if no window appeared, run it with --no-browser for a link and a code.";
+      const next = "A browser window is open for the user to approve in. The same login command, run again after that, finishes the sign-in without opening another window. If no window appeared, --no-browser gives a link and a code instead.";
       if (json) io.out(JSON.stringify({ ok: false, pending: true, next }, null, 2) + "\n");
       else io.err(`Not approved yet. ${next}\n`);
       return EXIT_PENDING;
     }
     if (err instanceof StartChoice) {
       const again = ["npx -y @hydradb/setup@latest", ...argv.map(shellArg)].join(" ");
-      const commands = { temporary: [`${again} --temporary`], account: ["npx -y @hydradb/setup@latest login", again] };
+      const commands = { claimable: [`${again} --claimable`], account: ["npx -y @hydradb/setup@latest login", again] };
       const options = choiceOrder(err).map((id, i) => ({ ...CHOICES[id], recommended: i === 0, commands: commands[id] }));
-      const next = `If the user is there, ask them this one question and run the command for their answer. If nobody can answer, run: ${commands.temporary[0]}`;
-      if (json) io.out(JSON.stringify({ ok: false, choose: true, question: err.message, options, if_nobody_answers: commands.temporary[0], next }, null, 2) + "\n");
+      const next = `The choice is the user's, and each answer has its command above. When nobody can answer, a claimable database is the way on: ${commands.claimable[0]}`;
+      if (json) io.out(JSON.stringify({ ok: false, choose: true, question: err.message, options, if_nobody_answers: commands.claimable[0], next }, null, 2) + "\n");
       else {
         io.err([err.message, "", ...options.flatMap((o, i) => [`  ${i + 1}. ${o.label}${o.recommended ? "  (recommended)" : ""}`, `     ${o.description}`, ...o.commands.map((c) => `     $ ${c}`)]), "", next, ""].join("\n"));
       }

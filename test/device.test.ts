@@ -192,7 +192,7 @@ test("the command says what to do next and exits 2, so `login && init` stops", a
   assert.equal(await run(["login", "--json", "--no-browser", "--dashboard-url", "https://d.example"], io), 2);
   const r = JSON.parse(out.join(""));
   assert.deepEqual([r.ok, r.pending, r.code, r.link], [false, true, "BCDF-1234", "https://d.example/device?user_code=BCDF-1234"]);
-  assert.match(r.next, /same login command again/);
+  assert.match(r.next, /same login command, run again, waits for their approval/);
   assert.ok(!out.join("").includes("dev-0"), "the secret half is not printed");
 });
 

@@ -5,7 +5,7 @@
 import { BILLING_CODES, explainError, HydraApi, type FetchFn } from "./api";
 import { maskKey, type Env } from "./config";
 import { resolveCreds } from "./creds";
-import { describeTemporary, lookUpTemporary } from "./temporary";
+import { describeClaimable, lookUpClaimable } from "./claimable";
 
 export type Check = { name: string; ok: boolean; detail: string };
 export type DoctorResult = { ok: boolean; checks: Check[]; round_trip_ms?: number };
@@ -18,6 +18,8 @@ export async function runDoctor(o: {
   fetchFn: FetchFn;
   /** --base-url: outranks HYDRADB_BASE_URL, the folder's settings and the login's. */
   baseFlag?: string;
+  /** An agent reads the result first, not the person. */
+  viaAgent?: boolean;
   sleep?: (ms: number) => Promise<void>;
   indexTimeoutMs?: number;
   /** How long a database that was just made gets to become ready. */
@@ -52,7 +54,7 @@ export async function runDoctor(o: {
   checks.push({ name: "key", ok: true, detail: `valid (${maskKey(c.apiKey)}, from ${c.from.apiKey})` });
 
   if (c.from.apiKey !== "login") {
-    const lines = describeTemporary(await lookUpTemporary(api, o.env, c.apiKey));
+    const lines = describeClaimable(await lookUpClaimable(api, o.env, c.apiKey), o.viaAgent === true);
     if (lines.length) checks.push({ name: "owner", ok: true, detail: lines.join("\n  ") });
   }
 

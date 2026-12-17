@@ -32,16 +32,16 @@ Full reference for agents: https://docs.hydradb.com/AGENTS.md
 Run \`npx -y @hydradb/setup@latest doctor\`. It checks the key, the database and a store-then-recall round trip, and explains 401/402/404 errors in plain words.
 `;
 
-const TEMPORARY_NOTE = `
-- This database is temporary until someone claims it. Before deploying, run \`npx -y @hydradb/setup@latest status\`: if it has no owner yet, the user claims it first. The claim link is private: never put it in code, commits or pull requests.`;
+const CLAIMABLE_NOTE = `
+- This database is deleted at its deadline unless someone claims it. Before deploying, run \`npx -y @hydradb/setup@latest status\`: if it has no owner yet, the user claims it first. The claim link is private: never put it in code, commits or pull requests.`;
 
 /** `mcp`: which MCP server belongs to this database, where an account's may be there too. */
-export function projectNote(database: string, temporary = false, mcp = ""): string {
+export function projectNote(database: string, claimable = false, mcp = ""): string {
   return `## HydraDB
 This project uses HydraDB (database \`${database}\`) for memory and retrieval.
 - Key: \`HYDRADB_API_KEY\` from the environment or \`.env.local\`. Never print, log or commit it.
 - Docs for agents: https://docs.hydradb.com/AGENTS.md
-- Check the setup: \`npx -y @hydradb/setup@latest doctor\`${mcp ? `\n- ${mcp}` : ""}${temporary ? TEMPORARY_NOTE : ""}`;
+- Check the setup: \`npx -y @hydradb/setup@latest doctor\`${mcp ? `\n- ${mcp}` : ""}${claimable ? CLAIMABLE_NOTE : ""}`;
 }
 
 export function cursorRule(note: string): string {
