@@ -249,7 +249,8 @@ test("a blocked network: says which hosts to allow, and that no database was mad
   const tunnel = new TypeError("fetch failed", { cause: new Error("Request was cancelled.", { cause: new Error("Proxy response (403) !== 200 when HTTP Tunneling") }) });
   const dns = new TypeError("fetch failed", { cause: Object.assign(new Error("getaddrinfo ENOTFOUND"), { code: "ENOTFOUND" }) });
   const denied = async () => new Response("Host not in allowlist", { status: 403, headers: { "x-deny-reason": "host_not_allowed" } });
-  for (const blocked of [async () => { throw tunnel; }, async () => { throw dns; }, denied]) {
+  const cutOff = async () => new Response(new ReadableStream({ start: (c) => c.error(new Error("terminated")) }), { status: 403, headers: { "x-deny-reason": "host_not_allowed" } });
+  for (const blocked of [async () => { throw tunnel; }, async () => { throw dns; }, denied, cutOff]) {
     const s = sandbox(); t.after(s.cleanup);
     const r = await cli(s, [...start, "--claimable"], blocked);
     assert.equal(r.code, 1);

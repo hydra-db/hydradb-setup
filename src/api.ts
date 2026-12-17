@@ -76,11 +76,12 @@ export class HydraApi {
       // The body is read inside the same guard: a connection can drop (or
       // time out) after the headers arrived.
       res = await this.fetchFn(url.toString(), { method, headers, body, signal: AbortSignal.timeout(30_000) });
+      // Before the body is read: the headers settle it, even if the rest is cut off.
+      if (refusedByProxy(res)) return { ok: false, error: { status: 0, message: "refused by a proxy", explain: UNREACHABLE, neverSent: true } };
       text = await res.text();
     } catch (err) {
       return { ok: false, error: { status: 0, message: String((err as Error).message || err), explain: UNREACHABLE, neverSent: neverSent(err) } };
     }
-    if (refusedByProxy(res)) return { ok: false, error: { status: 0, message: text.slice(0, 300) || "blocked by a proxy", explain: UNREACHABLE, neverSent: true } };
     let parsed: unknown = null;
     try {
       parsed = text ? JSON.parse(text) : null;
