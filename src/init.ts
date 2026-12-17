@@ -333,7 +333,7 @@ async function initOnce(o: InitOptions): Promise<InitResult> {
     if (!d?.api_key || !d.database) {
       const cause: ReturnType<typeof explainCreateFailure> = r.ok || r.error.status === 0 ? { why: "HydraDB didn't confirm that one was made", sure: false } : explainCreateFailure(r.error);
       const account = (cause.signUp ? `To go on now, sign up for a free account (${cause.signUp}) and run` : "Use a HydraDB account instead: run") + " `npx -y @hydradb/setup@latest login` (the user approves it in a browser), then run init again with --account.";
-      if (!r.ok && r.error.status === 0) throw new InitError(`${unreachable([base], o.env)} No key was saved. ${UNCONFIRMED}`);
+      if (!r.ok && r.error.status === 0) throw new InitError(`${unreachable([base], o.env)} ${r.error.neverSent ? "No claimable database was made." : `No key was saved. ${UNCONFIRMED}`}`);
       throw new ClaimableUnavailable(`Claimable databases aren't available right now: ${cause.why}. ${cause.sure ? "" : `${UNCONFIRMED} `}${o.loginIfNeeded ? "" : account}`.trim());
     }
     created = d;

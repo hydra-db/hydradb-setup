@@ -45,7 +45,31 @@ export function restartWithProxy(script: string, argv: string[], env: Env): Prom
 
 /** What to say when a HydraDB host can't be reached from here. */
 export function unreachable(urls: string[], env: Env): string {
-  const hosts = [...new Set(urls.map((u) => new URL(u).host))].join(" and ");
+  const hosts = [...new Set(urls.map((u) => new URL(u).host))];
+  // HydraDB uses several hosts. Naming only this one gets the next one blocked.
+  const allow = hosts.every((h) => h.endsWith(".hydradb.com")) ? "*.hydradb.com (api, dashboard, mcp and docs)" : hosts.join(" and ");
   const node = behindProxy(env) && !nodeCanUseProxy() ? " This machine uses a proxy, which needs Node.js 22.21 or later." : "";
-  return `Could not reach ${hosts}. In a cloud agent, the user has to allow these hosts in the agent's network settings, then start a new session.${node}`;
+  return `Could not reach ${hosts.join(" and ")}. In a cloud agent, the user has to allow ${allow} in the agent's network settings, then try again. If it is still blocked after a minute, start a new session.${node}`;
+}
+
+/** The connection was never made, so HydraDB can't have received the request. */
+const NOT_CONNECTED = new Set(["ENOTFOUND", "EAI_AGAIN", "ECONNREFUSED", "ENETUNREACH", "EHOSTUNREACH", "UND_ERR_CONNECT_TIMEOUT"]);
+
+/**
+ * True only when a failed fetch surely never reached the server: no connection,
+ * or a proxy that refused to open one. A connection that dropped later may
+ * have delivered the request.
+ */
+export function neverSent(err: unknown): boolean {
+  for (let e = err, depth = 0; e && typeof e === "object" && depth < 5; e = (e as { cause?: unknown }).cause, depth++) {
+    const { code, message } = e as { code?: unknown; message?: unknown };
+    if (typeof code === "string" && NOT_CONNECTED.has(code)) return true;
+    if (typeof message === "string" && /^Proxy response \(\d+\) !== 200 when HTTP Tunneling/.test(message)) return true;
+  }
+  return false;
+}
+
+/** Some proxies answer in the server's place. This header is how Claude's cloud sessions mark that. */
+export function refusedByProxy(res: Response): boolean {
+  return res.status === 403 && res.headers.has("x-deny-reason");
 }

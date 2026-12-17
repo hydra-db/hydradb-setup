@@ -245,6 +245,19 @@ test("the answer gets lost: one request, no key saved, and it says the create ma
   assert.match(r.err, /Could not reach api\.hydradb\.com[\s\S]*made anyway/);
 });
 
+test("a blocked network: says which hosts to allow, and that no database was made", async (t) => {
+  const tunnel = new TypeError("fetch failed", { cause: new Error("Request was cancelled.", { cause: new Error("Proxy response (403) !== 200 when HTTP Tunneling") }) });
+  const dns = new TypeError("fetch failed", { cause: Object.assign(new Error("getaddrinfo ENOTFOUND"), { code: "ENOTFOUND" }) });
+  const denied = async () => new Response("Host not in allowlist", { status: 403, headers: { "x-deny-reason": "host_not_allowed" } });
+  for (const blocked of [async () => { throw tunnel; }, async () => { throw dns; }, denied]) {
+    const s = sandbox(); t.after(s.cleanup);
+    const r = await cli(s, [...start, "--claimable"], blocked);
+    assert.equal(r.code, 1);
+    assert.match(r.err, /Could not reach api\.hydradb\.com\. .*allow \*\.hydradb\.com .*No claimable database was made\./);
+    assert.doesNotMatch(r.err, /made anyway|doesn't offer/);
+  }
+});
+
 test("a refused name is the person's to fix, not a reason to sign in", async (t) => {
   const s = sandbox(); t.after(s.cleanup);
   const r = await cli(s, [...start, "--claimable"], server({ create: refusal(400, "BAD_REQUEST") }).fn);

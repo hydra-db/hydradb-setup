@@ -17,6 +17,9 @@
  */
 import { BILLING_URL } from "./config";
 import type { CreatedClaimable, CurrentClaimable, NewClaimLink } from "./claimable";
+import { neverSent, refusedByProxy } from "./proxy";
+
+const UNREACHABLE = "Could not reach HydraDB. Check your network, and any proxy or firewall that blocks *.hydradb.com.";
 
 export type FetchFn = (url: string, init?: RequestInit) => Promise<Response>;
 
@@ -26,13 +29,15 @@ export type ApiError = {
   message: string;
   /** Plain-language explanation for a person. */
   explain: string;
+  /** With status 0: the request surely never reached HydraDB. */
+  neverSent?: boolean;
   /** The server's own fields about the refusal. */
   details?: Record<string, unknown>;
 };
 
 export type ApiResult<T> = { ok: true; status: number; data: T } | { ok: false; error: ApiError };
 
-export const USER_AGENT = "hydradb-cli/0.3.2";
+export const USER_AGENT = "hydradb-cli/0.3.3";
 
 export class HydraApi {
   constructor(
@@ -73,8 +78,9 @@ export class HydraApi {
       res = await this.fetchFn(url.toString(), { method, headers, body, signal: AbortSignal.timeout(30_000) });
       text = await res.text();
     } catch (err) {
-      return { ok: false, error: { status: 0, message: String((err as Error).message || err), explain: "Could not reach HydraDB. Check your network (and any proxy or firewall that blocks api.hydradb.com)." } };
+      return { ok: false, error: { status: 0, message: String((err as Error).message || err), explain: UNREACHABLE, neverSent: neverSent(err) } };
     }
+    if (refusedByProxy(res)) return { ok: false, error: { status: 0, message: text.slice(0, 300) || "blocked by a proxy", explain: UNREACHABLE, neverSent: true } };
     let parsed: unknown = null;
     try {
       parsed = text ? JSON.parse(text) : null;
