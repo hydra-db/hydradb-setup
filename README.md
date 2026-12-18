@@ -19,7 +19,7 @@ An agent told only "set up HydraDB" can follow the [setup guide](https://docs.hy
 
 Global: `--json` (machine output on stdout; progress on stderr), `-y/--yes`, `--help`, `--version`, `--dashboard-url`, `--base-url` (or `HYDRADB_DASHBOARD_URL`, `HYDRADB_BASE_URL`). `HYDRADB_CONFIG_DIR` moves `~/.hydradb`.
 
-`init` flags: `--agent <id>`, `--claimable`, `--email <address>` (with `--claimable`), `--account`, `--workspace`, `--database`, `--collection`, `--goal agent|knowledge|coding|explore` (`coding` skips the SDK), `--key-from-env` (cloud agents, or any shell where `HYDRADB_API_KEY` is already set: use that key, write no key anywhere), `--no-sdk`, `--dir`, `--force`.
+`init` flags: `--agent <id>`, `--claimable`, `--email <address>` (with `--claimable`), `--account`, `--workspace`, `--database`, `--collection`, `--goal agent|knowledge|coding|explore` (`coding` skips the SDK), `--key-from-env` (cloud agents, or any shell where `HYDRADB_API_KEY` is already set: use that key, write no key anywhere), `--no-sdk`, `--plugin` (the agent has a HydraDB plugin: also write the key file it reads), `--dir`, `--force`.
 
 ## Without a login
 
@@ -40,7 +40,7 @@ Agents that support a remote MCP server with their own browser sign-in get only 
 
 | `--agent` | Writes / runs |
 |---|---|
-| `claude-code` | `claude plugin marketplace add hydra-db/hydradb-claude-code` + `claude plugin install hydradb@hydradb --scope user --yes` if `claude` is on PATH, else `~/.claude/settings.json` (`extraKnownMarketplaces.hydradb`, `enabledPlugins["hydradb@hydradb"]`); `.mcp.json` (`{"type": "http", "url": "https://mcp.hydradb.com"}`; approve with `/mcp` → Authenticate or `claude mcp login hydradb`); `CLAUDE.md` section; git-ignored `.hydradb-plugin.local.json` `{apiKey, tenantId}`, needed only by the plugin's hooks until the plugin reads `.env.local`. With `--key-from-env`: `.mcp.json` with the launcher (no browser in a cloud session) and `CLAUDE.md`. |
+| `claude-code` | `claude plugin marketplace add hydra-db/hydradb-claude-code` + `claude plugin install hydradb@hydradb --scope user --yes` if `claude` is on PATH, else `~/.claude/settings.json` (`extraKnownMarketplaces.hydradb`, `enabledPlugins["hydradb@hydradb"]`); `.mcp.json` (`{"type": "http", "url": "https://mcp.hydradb.com"}`; approve with `/mcp` → Authenticate or `claude mcp login hydradb`); `CLAUDE.md` section; git-ignored `.hydradb-plugin.local.json` `{apiKey, tenantId}` for the plugin's hooks. With `--key-from-env`: `.mcp.json` with the launcher (no browser in a cloud session) and `CLAUDE.md`. |
 | `codex` | `codex mcp add hydradb --url https://mcp.hydradb.com` if `codex` is on PATH (or the command fails → fallback), else appends `[mcp_servers.hydradb]` `url = "https://mcp.hydradb.com"` to `~/.codex/config.toml` without touching the rest; tells the user to run `codex mcp login hydradb`; `~/.agents/skills/hydradb/SKILL.md`; `AGENTS.md` section. With `--key-from-env`: only `AGENTS.md`. |
 | `cursor` | `.cursor/mcp.json` (`mcpServers.hydradb.url`), `.cursor/rules/hydradb.mdc`. With `--key-from-env`: only the rule. |
 | `vscode` | `.vscode/mcp.json` (`servers`, `type: "http"`, `url`; this file is VS Code's "Local harness", deprecated with removal planned for Feb 2027), `.github/instructions/hydradb.instructions.md`. |
@@ -54,6 +54,12 @@ Agents that support a remote MCP server with their own browser sign-in get only 
 Config shapes were checked against each agent's docs on 15 Dec 2026; the links are at the top of `src/agents/index.ts`.
 
 After setup, `init` makes one authenticated read (`GET /databases/status`) with the header `X-HydraDB-Setup-Agent: <id>` so the dashboard can see the agent connect. A network failure there is a warning.
+
+## Agents with a HydraDB plugin
+
+HydraDB's coding-agent plugins (Codex, Cursor, OpenCode, Grok, Muse Code, DeepSeek) read their key from `.hydradb-plugin.local.json`, not from `.env.local`. With `--plugin`, `init` also writes `{apiKey, tenantId}` to that file for any `--agent`, with mode 0600, and adds it to `.gitignore`. Other settings already in the file are kept. Use `--agent generic` for an agent that has no id here. For Claude Code the file is written without the flag.
+
+Once it has a key, the plugin saves the project's conversations to HydraDB and searches it with each prompt. `"autoIngest": false` and `"autoRecall": false` in the same file turn that off. `unlink` takes the key out of the file again. With `--key-from-env` no file is written: the plugins read `HYDRADB_API_KEY` and `HYDRADB_DATABASE` from the environment.
 
 ## Security
 

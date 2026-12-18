@@ -21,6 +21,7 @@ import { HydraApi, type FetchFn } from "./api";
 import { forgetProjectKey, signInBase, keyIdOf, readLogin, signIns, type Env } from "./config";
 import { readText, writeAtomic } from "./fsutil";
 import { claimableRecord } from "./claimable";
+import { PLUGIN_FILE } from "./agents";
 import { parseDotenv, removeEnvVar } from "./project";
 
 export type UnlinkResult = {
@@ -33,10 +34,9 @@ export type UnlinkResult = {
 };
 
 const ENV_FILES = [".env.local", ".env"] as const;
-const PLUGIN_FILE = ".hydradb-plugin.local.json";
 
 /**
- * `init` also gives the Claude Code plugin's hooks the folder's key in
+ * `init` also gives a HydraDB plugin the folder's key in
  * .hydradb-plugin.local.json. Take that key out too (only when it is the same
  * key); the file goes when nothing else is in it. Returns " and …" for the message.
  */

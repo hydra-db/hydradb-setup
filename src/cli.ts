@@ -27,7 +27,7 @@ export const VERSION = "0.3.3";
 
 type Flags = Record<string, string | boolean>;
 
-const BOOLEAN = new Set(["json", "yes", "help", "version", "force", "key-from-env", "no-sdk", "no-browser", "revoke", "claimable", "account"]);
+const BOOLEAN = new Set(["json", "yes", "help", "version", "force", "key-from-env", "no-sdk", "no-browser", "revoke", "claimable", "account", "plugin"]);
 const SHORT: Record<string, string> = { y: "yes", h: "help", v: "version" };
 
 export function parseArgs(argv: string[]): { cmd?: string; flags: Flags; rest: string[] } {
@@ -129,6 +129,8 @@ Options:
   --email <address>     init --claimable, claim: only this person can claim the
                         database, and the link is emailed to them too
   --account             init: use the HydraDB account (sign in first)
+  --plugin              init: the agent has a HydraDB plugin; also write the key
+                        file it reads (.hydradb-plugin.local.json, kept out of git)
   --key-from-env        init: cloud agents; use HYDRADB_API_KEY from the environment, write no key
   --no-sdk              init: don't install the SDK
   --dir <path>          init/doctor/status: project folder (default: current folder)
@@ -242,6 +244,7 @@ export async function run(argv: string[], io: Io): Promise<number> {
           claimable: flags.claimable === true,
           email: str(flags.email),
           account: flags.account === true,
+          plugin: flags.plugin === true,
           ask: interactive && io.prompt ? (q) => askAtTerminal(q, io) : undefined,
           viaAgent,
           log: say,
