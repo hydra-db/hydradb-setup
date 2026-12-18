@@ -253,7 +253,7 @@ test("--plugin through the command: the plugin's file gets the new database's ke
   assert.equal(r.code, 0, r.err);
   assert.deepEqual(JSON.parse(read(plugin(s))), { apiKey: TKEY, tenantId: "my-first-db" });
   assert.match(read(path.join(s.dir, ".gitignore")), /^\.hydradb-plugin\.local\.json$/m);
-  assert.match(r.all, /\.hydradb-plugin\.local\.json[^\n]*saves this project's conversations/);
+  assert.match(r.all, /\.hydradb-plugin\.local\.json[^\n]*saves this project's conversations and Markdown files/);
   // Run again in the same folder: no second database, and the file is as it was.
   const again = await cli(s, ["init", "-y", "--agent", "generic", "--claimable", "--plugin"], ff.fn);
   assert.equal(again.code, 0, again.err);

@@ -96,7 +96,7 @@ test("--plugin: every agent's HydraDB plugin gets the key file it reads, kept ou
     assert.deepEqual(JSON.parse(read(path.join(s.dir, PLUGIN))), { apiKey: KEY, tenantId: "db1" }, agent);
     if (process.platform !== "win32") assert.equal(fs.statSync(path.join(s.dir, PLUGIN)).mode & 0o777, 0o600, agent);
     // The plugin starts saving once it has a key, so setup says so.
-    if (agent !== "claude-code") assert.match(done.map((x) => x.note).join("\n"), /saves this project's conversations.*"autoIngest": false/, agent);
+    if (agent !== "claude-code") assert.match(done.map((x) => x.note).join("\n"), /saves this project's conversations and Markdown files.*"captureMode": "off", "autoIngest": false and "autoRecall": false/, agent);
     // The file is ignored before a key exists, so the list is the same without one.
     assert.ok(plan(agent, { ...c, apiKey: undefined }).gitignore.includes(PLUGIN), agent);
   }
@@ -120,6 +120,14 @@ test("--plugin keeps the plugin's other settings, and closes a file that was rea
   const c = ctx(s, new FakeRunner([]), { plugin: true });
   await applyPlan(plan("codex", c), c);
   assert.deepEqual(JSON.parse(read(file)), { autoIngest: false, apiKey: KEY, tenantId: "db1" });
+  if (process.platform !== "win32") assert.equal(fs.statSync(file).mode & 0o777, 0o600);
+  // Unchanged content, but someone opened the file up again: it is closed again.
+  fs.chmodSync(file, 0o644);
+  await applyPlan(plan("codex", c), c);
+  if (process.platform !== "win32") assert.equal(fs.statSync(file).mode & 0o777, 0o600);
+  // Unchanged content, but someone opened the file up again: it is closed again.
+  fs.chmodSync(file, 0o644);
+  await applyPlan(plan("codex", c), c);
   if (process.platform !== "win32") assert.equal(fs.statSync(file).mode & 0o777, 0o600);
   // A file that can't be read as JSON is the person's to fix: it is reported, not replaced.
   write(file, "{ not json");

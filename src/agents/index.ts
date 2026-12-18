@@ -145,7 +145,7 @@ function pluginKey(dir: string, apiKey: string, database: string, note: string):
   };
 }
 
-const PLUGIN_KEY_NOTE = `key and database for the HydraDB plugin (git-ignored). The plugin now saves this project's conversations to HydraDB and searches it with each prompt. "autoIngest": false and "autoRecall": false in this file turn that off`;
+const PLUGIN_KEY_NOTE = `key and database for the HydraDB plugin (git-ignored). The plugin now saves this project's conversations and Markdown files to HydraDB, and searches HydraDB with each prompt. To turn all three off, set "captureMode": "off", "autoIngest": false and "autoRecall": false in this file`;
 
 /**
  * What `init` does for one agent. With --plugin, the agent's HydraDB plugin
@@ -431,9 +431,9 @@ export async function applyStep(step: Step, runner: Runner, cwd: string): Promis
   switch (step.kind) {
     case "json":
       try {
-        const action = editJsonFile(step.file, step.edit);
-        // A file that holds a key is the owner's alone, also when it was already there.
-        if (step.mode !== undefined) fs.chmodSync(step.file, step.mode);
+        const action = editJsonFile(step.file, step.edit, step.mode);
+        // A file that holds a key is the owner's alone, also when nothing in it changed.
+        if (step.mode !== undefined && action === "unchanged") fs.chmodSync(step.file, step.mode);
         return [{ path: step.file, action, note: step.note }];
       } catch (err) {
         if (err instanceof JsonEditError) return [{ path: step.file, action: "skipped", note: err.message }];

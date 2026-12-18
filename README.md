@@ -59,7 +59,7 @@ After setup, `init` makes one authenticated read (`GET /databases/status`) with 
 
 HydraDB's coding-agent plugins (Codex, Cursor, OpenCode, Grok, Muse Code, DeepSeek) read their key from `.hydradb-plugin.local.json`, not from `.env.local`. With `--plugin`, `init` also writes `{apiKey, tenantId}` to that file for any `--agent`, with mode 0600, and adds it to `.gitignore`. Other settings already in the file are kept. Use `--agent generic` for an agent that has no id here. For Claude Code the file is written without the flag.
 
-Once it has a key, the plugin saves the project's conversations to HydraDB and searches it with each prompt. `"autoIngest": false` and `"autoRecall": false` in the same file turn that off. `unlink` takes the key out of the file again. With `--key-from-env` no file is written: the plugins read `HYDRADB_API_KEY` and `HYDRADB_DATABASE` from the environment.
+Once it has a key, the plugin saves the project's conversations and Markdown files to HydraDB, and searches HydraDB with each prompt. `"captureMode": "off"`, `"autoIngest": false` and `"autoRecall": false` in the same file turn all three off. `unlink` takes the key out of the file again. With `--key-from-env` no file is written: the plugins read `HYDRADB_API_KEY` and `HYDRADB_DATABASE` from the environment.
 
 ## Security
 
