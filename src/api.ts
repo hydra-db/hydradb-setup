@@ -37,7 +37,12 @@ export type ApiError = {
 
 export type ApiResult<T> = { ok: true; status: number; data: T } | { ok: false; error: ApiError };
 
-export const USER_AGENT = "hydradb-cli/0.3.3";
+/**
+ * How the tool names itself to HydraDB, as "<name>/<version>". It used to say
+ * hydradb-cli, which is the Python CLI's name, so the two looked like one.
+ */
+export const CLIENT = "hydradb-setup/0.3.4";
+export const USER_AGENT = CLIENT;
 
 export class HydraApi {
   constructor(
@@ -52,6 +57,7 @@ export class HydraApi {
       ...(this.apiKey ? { Authorization: `Bearer ${this.apiKey}` } : {}),
       "API-Version": "2",
       "User-Agent": USER_AGENT,
+      "X-HydraDB-Client": CLIENT,
       ...this.extraHeaders,
       ...extra,
     };

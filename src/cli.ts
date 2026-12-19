@@ -23,7 +23,7 @@ import { describeClaimable, lookUpClaimable, newClaimLink, claimableRecord } fro
 import { RealRunner, type Runner } from "./runner";
 import { HydraApi, type FetchFn } from "./api";
 
-export const VERSION = "0.3.3";
+export const VERSION = "0.3.4";
 
 type Flags = Record<string, string | boolean>;
 
@@ -81,6 +81,25 @@ async function askAtTerminal(q: StartChoice, io: Io): Promise<"claimable" | "acc
   throw new InitError("Nothing was chosen, and nothing was changed.");
 }
 
+const EMAIL_SHAPE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+/**
+ * The person's own address for the claim link, or nothing: Enter skips it, and
+ * so does closing the terminal. Only asked of a person at a terminal, never
+ * of an agent running with -y.
+ */
+async function askClaimEmail(io: Io): Promise<string | undefined> {
+  io.err("\nYour email address makes the claim link yours: HydraDB emails it to you, and only you can claim the database.\nWithout one, anyone who has the link can claim it.\n");
+  for (let tries = 0; tries < 3; tries++) {
+    const answer = (await io.prompt!("\nEmail (Enter to skip): "))?.trim();
+    if (!answer) return undefined;
+    if (EMAIL_SHAPE.test(answer)) return answer;
+    io.err("That doesn't look like an email address. Type it again, or press Enter to skip.\n");
+  }
+  io.err("Going on without an email address.\n");
+  return undefined;
+}
+
 /** One line from the person at the terminal; undefined when they close it. */
 async function promptLine(text: string): Promise<string | undefined> {
   const rl = readline.createInterface({ input: process.stdin, output: process.stderr });
@@ -127,7 +146,9 @@ Options:
   --claimable           init: without an account, use a claimable database; it is
                         deleted at a deadline unless a person claims it
   --email <address>     init --claimable, claim: only this person can claim the
-                        database, and the link is emailed to them too
+                        database, and the link is emailed to them too. It is
+                        the person's own address, so it is asked of them, not
+                        guessed. Without one, anyone with the link can claim
   --account             init: use the HydraDB account (sign in first)
   --plugin              init: the agent has a HydraDB plugin; also write the key
                         file it reads (.hydradb-plugin.local.json, kept out of git)
@@ -246,6 +267,7 @@ export async function run(argv: string[], io: Io): Promise<number> {
           account: flags.account === true,
           plugin: flags.plugin === true,
           ask: interactive && io.prompt ? (q) => askAtTerminal(q, io) : undefined,
+          askEmail: interactive && io.prompt ? () => askClaimEmail(io) : undefined,
           viaAgent,
           log: say,
         });

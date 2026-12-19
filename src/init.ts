@@ -53,6 +53,11 @@ export type InitOptions = {
   viaAgent?: boolean;
   /** Asks a person at the terminal. Unset: nobody is there, so the question goes to the caller as StartChoice. */
   ask?: (q: StartChoice) => Promise<"claimable" | "account">;
+  /**
+   * Asks the person at the terminal for the address the claim link is for,
+   * when --email gave none. Undefined answer: go on without one.
+   */
+  askEmail?: () => Promise<string | undefined>;
   log?: (line: string) => void;
 };
 
@@ -330,7 +335,10 @@ async function initOnce(o: InitOptions): Promise<InitResult> {
     } catch (err) {
       throw new InitError(`A claimable database's key and link couldn't be saved here, so none was made: ${(err as Error).message}`);
     }
-    const r = await new HydraApi(base, "", o.fetchFn).createClaimable({ database, ...(o.email ? { email: o.email } : {}) }, deviceId(o.env));
+    // Asked last, once nothing else can stop the create: an address typed
+    // for a database that is then not made would be asked for again.
+    const email = o.email ?? (o.askEmail ? await o.askEmail() : undefined);
+    const r = await new HydraApi(base, "", o.fetchFn).createClaimable({ database, ...(email ? { email } : {}) }, deviceId(o.env));
     if (!r.ok && r.error.status === 400) throw new InitError(`No claimable database was made: ${r.error.message}`);
     const d = r.ok ? r.data : undefined;
     if (!d?.api_key || !d.database) {
