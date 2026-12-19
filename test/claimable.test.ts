@@ -2,11 +2,11 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
-import { run } from "../src/cli";
+import { run, VERSION } from "../src/cli";
 import { deviceId, writeLogin } from "../src/config";
 import { resolveCreds } from "../src/creds";
 import { FakeRunner, RealRunner, type Runner } from "../src/runner";
-import { explainError } from "../src/api";
+import { CLIENT, explainError } from "../src/api";
 import { describeClaimable } from "../src/claimable";
 import { sandbox, fakeFetch, read, write, KEY } from "./helpers";
 
@@ -739,4 +739,86 @@ test("--email with no address, or without --claimable, changes nothing", async (
     assert.equal(ff.calls.length, 0);
   }
   assert.deepEqual(fs.readdirSync(s.dir), []);
+});
+
+const byHand = ["init", "--agent", "codex", "--database", "support-bot", "--claimable"];
+
+test("a person at the terminal is asked for their email, and it makes the link theirs", async (t) => {
+  const s = sandbox(); t.after(s.cleanup);
+  const ff = server({ create: { status: 201, body: { ...emailed, api_key: TKEY, workspace_id: "tmp1" } } });
+  const r = await cli(s, byHand, ff.fn, { answers: ["sam@acme.com"] });
+  assert.equal(r.code, 0, r.all);
+  assert.match(r.err, /Your email address makes the claim link yours/);
+  assert.deepEqual(ff.bodies, [{ database: "support-bot", email: "sam@acme.com" }]);
+  assert.doesNotMatch(r.all, /No email address was given/);
+});
+
+test("the email is theirs to keep: Enter, a closed terminal or three mistypes go on without one", async (t) => {
+  for (const [why, answers] of [["Enter", [""]], ["closed", [undefined]], ["mistyped", ["sam", "sam@", "sam at acme"]]] as const) {
+    const s = sandbox(); t.after(s.cleanup);
+    const ff = server();
+    const r = await cli(s, byHand, ff.fn, { answers: [...answers] });
+    assert.equal(r.code, 0, `${why}: ${r.all}`);
+    assert.deepEqual(ff.bodies, [{ database: "support-bot" }], why);
+    assert.match(r.out, /claim#link-one/, why);
+  }
+  // A mistype is not the end of it: the next answer counts.
+  const s = sandbox(); t.after(s.cleanup);
+  const ff = server();
+  const r = await cli(s, byHand, ff.fn, { answers: ["sam", "sam@acme.com"] });
+  assert.match(r.err, /doesn't look like an email address/);
+  assert.deepEqual(ff.bodies, [{ database: "support-bot", email: "sam@acme.com" }]);
+});
+
+test("a person who picks the claimable start from the question is asked for their email next", async (t) => {
+  const s = sandbox(); t.after(s.cleanup);
+  const ff = server();
+  const r = await cli(s, ["init", "--agent", "codex", "--database", "support-bot"], ff.fn, { answers: ["1", "sam@acme.com"] });
+  assert.equal(r.code, 0, r.all);
+  assert.deepEqual(ff.bodies, [{ database: "support-bot", email: "sam@acme.com" }]);
+});
+
+test("--email, an agent with -y, and --json are never asked", async (t) => {
+  for (const argv of [[...byHand, "--email", "eve@acme.com"], [...byHand, "-y"], [...byHand, "--json"]]) {
+    const s = sandbox(); t.after(s.cleanup);
+    const ff = server();
+    // An answer is waiting. Nobody may read it.
+    const r = await cli(s, argv, ff.fn, { answers: ["sam@acme.com"] });
+    assert.equal(r.code, 0, r.all);
+    assert.doesNotMatch(r.err, /Your email address makes/, argv.join(" "));
+    assert.notEqual(ff.bodies[0]!.email, "sam@acme.com", argv.join(" "));
+  }
+});
+
+test("an agent that gave no email learns how the link becomes one person's", async (t) => {
+  const s = sandbox(); t.after(s.cleanup);
+  const r = await cli(s, [...start, "--claimable"], server().fn);
+  assert.equal(r.code, 0, r.all);
+  assert.match(r.out, /No email address was given, so anyone who has this link can claim the database\. With the user's own address, `npx -y @hydradb\/setup@latest claim --email <address>` makes a link that only they can use/);
+  const json = JSON.parse((await cli(sandboxed(t), [...start, "--claimable", "--json"], server().fn)).out);
+  assert.match(json.claimable.tell_user.at(-1), /claim --email <address>/);
+  // With an address there is nothing to add, and a person at the terminal was asked already.
+  const forSam = await cli(sandboxed(t), [...start, "--claimable", "--email", "sam@acme.com"], server({ create: { status: 201, body: { ...emailed, api_key: TKEY, workspace_id: "tmp1" } } }).fn);
+  assert.doesNotMatch(forSam.out, /No email address was given/);
+  const person = await cli(sandboxed(t), byHand, server().fn, { answers: [""] });
+  assert.doesNotMatch(person.all, /No email address was given/);
+});
+
+function sandboxed(t: { after: (f: () => void) => void }): S {
+  const s = sandbox();
+  t.after(s.cleanup);
+  return s;
+}
+
+test("every request says it comes from the setup tool, at this version", async (t) => {
+  const s = sandbox(); t.after(s.cleanup);
+  const ff = server();
+  assert.equal((await cli(s, [...start, "--claimable"], ff.fn)).code, 0);
+  assert.equal(CLIENT, `hydradb-setup/${VERSION}`);
+  assert.equal(VERSION, JSON.parse(read(path.join(__dirname, "..", "..", "package.json"))).version);
+  assert.ok(ff.calls.length > 0);
+  for (const c of ff.calls) {
+    assert.equal(c.headers["User-Agent"], CLIENT, `${c.method} ${c.url}`);
+    assert.equal(c.headers["X-HydraDB-Client"], CLIENT, `${c.method} ${c.url}`);
+  }
 });

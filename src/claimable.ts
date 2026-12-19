@@ -176,14 +176,19 @@ export function describeClaimable(t: Claimable, viaAgent: boolean, now = Date.no
   return out;
 }
 
+/** For the agent, after a link that anyone can use: how it becomes one person's. */
+export const NO_EMAIL_HINT = `No email address was given, so anyone who has this link can claim the database. With the user's own address, \`${CLAIM_COMMAND} --email <address>\` makes a link that only they can use, and emails it to them.`;
+
 /**
  * A link that was just made, in the server's words: the email says the same, so
  * the person recognises it. A server that sent none gets ours.
  */
 export function announceClaimLink(message: string | undefined, t: Claimable, viaAgent: boolean): string[] {
-  if (!message?.trim()) return describeClaimable(t, viaAgent);
+  // An agent that ran this without asking for an address can still get one.
+  const forOne = viaAgent && t.record?.claim_url && !t.record.claim_email ? [NO_EMAIL_HINT] : [];
+  if (!message?.trim()) return [...describeClaimable(t, viaAgent), ...forOne];
   const lines = message.split("\n").filter((line) => line.trim());
-  return viaAgent ? ["A message for the user, who may not see this output. Its link belongs to them, not in code, commits or pull requests:", ...lines] : lines;
+  return viaAgent ? ["A message for the user, who may not see this output. Its link belongs to them, not in code, commits or pull requests:", ...lines, ...forOne] : lines;
 }
 
 /** "$25.00 of usage, 200 searches a day (20 of them thinking)", from what the server says is included. */
