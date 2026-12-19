@@ -45,6 +45,8 @@ export type InitOptions = {
   claimable?: boolean;
   /** --email: the only person who can claim the new database. They get the link by email too. */
   email?: string;
+  /** --plugin: also write the key file that HydraDB's coding-agent plugins read. */
+  plugin?: boolean;
   /** --account: the HydraDB account, also where the folder has a claimable database. */
   account?: boolean;
   /** An agent reads the result first, not the person. */
@@ -137,6 +139,7 @@ async function initOnce(o: InitOptions): Promise<InitResult> {
   if (o.agent && !isAgentId(o.agent)) throw new InitError(`Unknown --agent "${o.agent}". Use one of: claude-code, codex, cursor, vscode, copilot-cli, copilot-agent, windsurf, gemini, openclaw, generic.`);
   if (o.goal && !(GOALS as readonly string[]).includes(o.goal)) throw new InitError(`Unknown --goal "${o.goal}". Use one of: ${GOALS.join(", ")}.`);
 
+  if (o.plugin && !o.agent) throw new InitError("--plugin goes with --agent <id>: the agent that has the HydraDB plugin (generic if it has no id of its own). Nothing was changed.");
   if (o.claimable && (o.account || o.keyFromEnv || o.workspace)) {
     throw new InitError(`--claimable makes a database without an account, so it can't be used with ${o.account ? "--account" : o.keyFromEnv ? "--key-from-env" : "--workspace"}. Nothing was changed.`);
   }
@@ -284,7 +287,7 @@ async function initOnce(o: InitOptions): Promise<InitResult> {
   // .gitignore says, and a later `!rule` can un-ignore it.
   const ignore = [
     ...(o.keyFromEnv ? [] : [envFile]),
-    ...(agent ? plan(agent, { dir: o.dir, home: o.home, database, workspaceId, apiKey: undefined, keyFromEnv: !!o.keyFromEnv, runner: o.runner }).gitignore : []),
+    ...(agent ? plan(agent, { dir: o.dir, home: o.home, database, workspaceId, apiKey: undefined, keyFromEnv: !!o.keyFromEnv, plugin: o.plugin, runner: o.runner }).gitignore : []),
   ];
   let gitignored: ReturnType<typeof ensureGitignore> | null = null;
   if (ignore.length) {
@@ -333,7 +336,7 @@ async function initOnce(o: InitOptions): Promise<InitResult> {
     if (!d?.api_key || !d.database) {
       const cause: ReturnType<typeof explainCreateFailure> = r.ok || r.error.status === 0 ? { why: "HydraDB didn't confirm that one was made", sure: false } : explainCreateFailure(r.error);
       const account = (cause.signUp ? `To go on now, sign up for a free account (${cause.signUp}) and run` : "Use a HydraDB account instead: run") + " `npx -y @hydradb/setup@latest login` (the user approves it in a browser), then run init again with --account.";
-      if (!r.ok && r.error.status === 0) throw new InitError(`${unreachable([base], o.env)} No key was saved. ${UNCONFIRMED}`);
+      if (!r.ok && r.error.status === 0) throw new InitError(`${unreachable([base], o.env)} ${r.error.neverSent ? "No claimable database was made." : `No key was saved. ${UNCONFIRMED}`}`);
       throw new ClaimableUnavailable(`Claimable databases aren't available right now: ${cause.why}. ${cause.sure ? "" : `${UNCONFIRMED} `}${o.loginIfNeeded ? "" : account}`.trim());
     }
     created = d;
@@ -429,8 +432,10 @@ async function initOnce(o: InitOptions): Promise<InitResult> {
   // 3. Agent plan. A database that may still be deleted is "live"; one claimed keeps its own key.
   const standing = (mode !== "folder" && mode !== "create") || !claimable.record ? undefined : claimable.state === "claimed" ? "claimed" : "live";
   const pl = agent
-    ? plan(agent, { dir: o.dir, home: o.home, database, workspaceId, apiKey: o.keyFromEnv ? undefined : apiKey, keyFromEnv: !!o.keyFromEnv, claimable: standing, runner: o.runner })
+    ? plan(agent, { dir: o.dir, home: o.home, database, workspaceId, apiKey: o.keyFromEnv ? undefined : apiKey, keyFromEnv: !!o.keyFromEnv, claimable: standing, plugin: o.plugin, runner: o.runner })
     : null;
+
+  if (o.plugin && o.keyFromEnv) warnings.push("--plugin wrote no key file: with --key-from-env the plugin reads HYDRADB_API_KEY and HYDRADB_DATABASE from the environment.");
 
   // 4. .gitignore (updated before any key was made, above).
   if (gitignored) {

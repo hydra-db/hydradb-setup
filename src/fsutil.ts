@@ -68,7 +68,8 @@ export class JsonEditError extends Error {}
  * changed. Comments are not supported: a file that does not parse is left
  * alone and reported, never overwritten.
  */
-export function editJsonFile(file: string, edit: (obj: Record<string, unknown>) => void): Action {
+/** `mode`: the file's permissions from the moment it is written, for a file that holds a key. */
+export function editJsonFile(file: string, edit: (obj: Record<string, unknown>) => void, mode?: number): Action {
   const before = readText(file);
   let obj: Record<string, unknown> = {};
   if (before !== null && before.trim() !== "") {
@@ -89,7 +90,7 @@ export function editJsonFile(file: string, edit: (obj: Record<string, unknown>) 
   const indent = before && /^\{\r?\n(\t)/.test(before) ? "\t" : 2;
   const eol = eolOf(before);
   const text = JSON.stringify(obj, null, indent).replace(/\n/g, eol) + eol;
-  writeAtomic(file, text);
+  writeAtomic(file, text, mode);
   return before === null ? "created" : "updated";
 }
 

@@ -75,11 +75,13 @@ export type InstallContext = {
    * to an account, so such a folder gets the launcher, which uses its key.
    */
   claimable?: "live" | "claimed";
+  /** --plugin: a HydraDB plugin is installed in this agent and needs the folder's key in its own file. */
+  plugin?: boolean;
   runner: Runner;
 };
 
 export type Step =
-  | { kind: "json"; file: string; note: string; edit: (o: Record<string, unknown>) => void }
+  | { kind: "json"; file: string; note: string; edit: (o: Record<string, unknown>) => void; mode?: number }
   | { kind: "file"; file: string; note: string; content: string; mode?: number }
   | { kind: "block"; file: string; note: string; body: string }
   | { kind: "toml-table"; file: string; note: string; header: string; body: string }
@@ -126,7 +128,40 @@ const LAUNCHER_NOTE = 'MCP server "hydradb" (launcher reading this folder\'s key
 /** Cursor and VS Code don't promise which folder they start a server in. */
 const inWorkspace = () => launcher("--dir", "${workspaceFolder}");
 
+/** The file HydraDB's coding-agent plugins read their key from. They don't read .env.local. */
+export const PLUGIN_FILE = ".hydradb-plugin.local.json";
+
+/** Gives a plugin the folder's key and database. Its other settings in the file are kept. */
+function pluginKey(dir: string, apiKey: string, database: string, note: string): Step {
+  return {
+    kind: "json",
+    file: path.join(dir, PLUGIN_FILE),
+    note,
+    mode: 0o600,
+    edit: (o) => {
+      o.apiKey = apiKey;
+      o.tenantId = database;
+    },
+  };
+}
+
+const PLUGIN_KEY_NOTE = `key and database for the HydraDB plugin (git-ignored). The plugin now saves this project's conversations and Markdown files to HydraDB, and searches HydraDB with each prompt. To turn all three off, set "captureMode": "off", "autoIngest": false and "autoRecall": false in this file`;
+
+/**
+ * What `init` does for one agent. With --plugin, the agent's HydraDB plugin
+ * also gets the key file it reads. Claude Code's plan has that file already.
+ */
 export function plan(agent: AgentId, ctx: InstallContext): Plan {
+  const pl = agentPlan(agent, ctx);
+  if (!ctx.plugin || ctx.keyFromEnv || agent === "claude-code") return pl;
+  return {
+    ...pl,
+    steps: [...pl.steps, ...(ctx.apiKey ? [pluginKey(ctx.dir, ctx.apiKey, ctx.database, PLUGIN_KEY_NOTE)] : [])],
+    gitignore: [...pl.gitignore, PLUGIN_FILE],
+  };
+}
+
+function agentPlan(agent: AgentId, ctx: InstallContext): Plan {
   const p = (...parts: string[]) => path.join(ctx.dir, ...parts);
   const h = (...parts: string[]) => path.join(ctx.home, ...parts);
   const other =
@@ -179,20 +214,14 @@ export function plan(agent: AgentId, ctx: InstallContext): Plan {
           { kind: "command", bin: "claude", args: ["plugin", "install", "hydradb@hydradb", "--scope", "user", "--yes"], note: `Claude Code plugin hydradb@hydradb (skills, hooks) at user level. ${PLUGIN_SAVES}`, done: enabled, fallback: [fallback] },
         );
         if (ctx.apiKey) {
-          steps.push({
-            kind: "file",
-            file: p(".hydradb-plugin.local.json"),
-            note: "interim plugin config for the plugin's hooks (git-ignored) until the plugin reads .env.local",
-            content: JSON.stringify({ apiKey: ctx.apiKey, tenantId: ctx.database }, null, 2) + "\n",
-            mode: 0o600,
-          });
+          steps.push(pluginKey(ctx.dir, ctx.apiKey, ctx.database, "key and database for the plugin's hooks (git-ignored)"));
         }
       }
       return {
         agent,
         tooling: ctx.keyFromEnv ? "Claude Code: MCP server and CLAUDE.md note in the repository" : `Claude Code: ${ctx.claimable ? "" : "hosted "}MCP server, plugin skills and hooks`,
         steps,
-        gitignore: ctx.keyFromEnv ? [] : [".hydradb-plugin.local.json"],
+        gitignore: ctx.keyFromEnv ? [] : [PLUGIN_FILE],
         restart: ctx.keyFromEnv ? "Commit .mcp.json and CLAUDE.md so every cloud session gets them" : ctx.claimable ? "Restart Claude Code and allow the hydradb MCP server when it asks" : "Restart Claude Code, then run /mcp, pick hydradb and choose Authenticate (or run `claude mcp login hydradb`)",
         nextSteps: ctx.keyFromEnv || ctx.claimable ? [] : [APPROVE],
       };
@@ -402,7 +431,10 @@ export async function applyStep(step: Step, runner: Runner, cwd: string): Promis
   switch (step.kind) {
     case "json":
       try {
-        return [{ path: step.file, action: editJsonFile(step.file, step.edit), note: step.note }];
+        const action = editJsonFile(step.file, step.edit, step.mode);
+        // A file that holds a key is the owner's alone, also when nothing in it changed.
+        if (step.mode !== undefined && action === "unchanged") fs.chmodSync(step.file, step.mode);
+        return [{ path: step.file, action, note: step.note }];
       } catch (err) {
         if (err instanceof JsonEditError) return [{ path: step.file, action: "skipped", note: err.message }];
         throw err;

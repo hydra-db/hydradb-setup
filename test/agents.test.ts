@@ -84,6 +84,67 @@ test("claude-code --key-from-env (cloud): no plugin, no key file, still .mcp.jso
   assert.equal(ch.filter((x) => x.command).length, 0);
 });
 
+const PLUGIN = ".hydradb-plugin.local.json";
+
+test("--plugin: every agent's HydraDB plugin gets the key file it reads, kept out of git", async (t) => {
+  for (const agent of AGENT_IDS) {
+    const s = sandbox(); t.after(s.cleanup);
+    const c = ctx(s, new FakeRunner([]), { plugin: true });
+    const pl = plan(agent, c);
+    assert.ok(pl.gitignore.includes(PLUGIN), agent);
+    const done = await applyPlan(pl, c);
+    assert.deepEqual(JSON.parse(read(path.join(s.dir, PLUGIN))), { apiKey: KEY, tenantId: "db1" }, agent);
+    if (process.platform !== "win32") assert.equal(fs.statSync(path.join(s.dir, PLUGIN)).mode & 0o777, 0o600, agent);
+    // The plugin starts saving once it has a key, so setup says so.
+    if (agent !== "claude-code") assert.match(done.map((x) => x.note).join("\n"), /saves this project's conversations and Markdown files.*"captureMode": "off", "autoIngest": false and "autoRecall": false/, agent);
+    // The file is ignored before a key exists, so the list is the same without one.
+    assert.ok(plan(agent, { ...c, apiKey: undefined }).gitignore.includes(PLUGIN), agent);
+  }
+});
+
+test("without --plugin, only Claude Code gets the plugin's key file", async (t) => {
+  for (const agent of AGENT_IDS) {
+    const s = sandbox(); t.after(s.cleanup);
+    const pl = plan(agent, ctx(s));
+    await applyPlan(pl, ctx(s));
+    assert.equal(fs.existsSync(path.join(s.dir, PLUGIN)), agent === "claude-code", agent);
+    assert.equal(pl.gitignore.includes(PLUGIN), agent === "claude-code", agent);
+  }
+});
+
+test("--plugin keeps the plugin's other settings, and closes a file that was readable by others", async (t) => {
+  const s = sandbox(); t.after(s.cleanup);
+  const file = path.join(s.dir, PLUGIN);
+  write(file, JSON.stringify({ autoIngest: false, apiKey: "old", tenantId: "old-db" }));
+  fs.chmodSync(file, 0o644);
+  const c = ctx(s, new FakeRunner([]), { plugin: true });
+  await applyPlan(plan("codex", c), c);
+  assert.deepEqual(JSON.parse(read(file)), { autoIngest: false, apiKey: KEY, tenantId: "db1" });
+  if (process.platform !== "win32") assert.equal(fs.statSync(file).mode & 0o777, 0o600);
+  // Unchanged content, but someone opened the file up again: it is closed again.
+  fs.chmodSync(file, 0o644);
+  await applyPlan(plan("codex", c), c);
+  if (process.platform !== "win32") assert.equal(fs.statSync(file).mode & 0o777, 0o600);
+  // Unchanged content, but someone opened the file up again: it is closed again.
+  fs.chmodSync(file, 0o644);
+  await applyPlan(plan("codex", c), c);
+  if (process.platform !== "win32") assert.equal(fs.statSync(file).mode & 0o777, 0o600);
+  // A file that can't be read as JSON is the person's to fix: it is reported, not replaced.
+  write(file, "{ not json");
+  const again = await applyPlan(plan("codex", c), c);
+  assert.equal(read(file), "{ not json");
+  assert.ok(again.some((x) => x.action === "skipped" && /not valid JSON/.test(x.note ?? "")));
+});
+
+test("--plugin with --key-from-env writes no key file: the plugin reads the environment", async (t) => {
+  const s = sandbox(); t.after(s.cleanup);
+  const c = ctx(s, new FakeRunner([]), { plugin: true, keyFromEnv: true, apiKey: undefined });
+  const pl = plan("codex", c);
+  await applyPlan(pl, c);
+  assert.ok(!fs.existsSync(path.join(s.dir, PLUGIN)));
+  assert.deepEqual(pl.gitignore, []);
+});
+
 test("codex: falls back to appending a TOML table, leaving the rest of config.toml byte for byte", async (t) => {
   const s = sandbox(); t.after(s.cleanup);
   const toml = path.join(s.home, ".codex", "config.toml");

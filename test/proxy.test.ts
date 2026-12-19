@@ -50,6 +50,6 @@ test("a cloud agent that can't reach HydraDB is told which hosts to allow", asyn
   };
   await assert.rejects(
     login({ env: s.env, fetchFn: blocked, runner: new FakeRunner([]), log: () => {}, noBrowser: true }),
-    /Could not reach dashboard\.hydradb\.com and api\.hydradb\.com.*allow these hosts/,
+    /Could not reach dashboard\.hydradb\.com and api\.hydradb\.com.*allow \*\.hydradb\.com/,
   );
 });

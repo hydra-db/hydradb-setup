@@ -245,6 +245,42 @@ test("the answer gets lost: one request, no key saved, and it says the create ma
   assert.match(r.err, /Could not reach api\.hydradb\.com[\s\S]*made anyway/);
 });
 
+test("--plugin through the command: the plugin's file gets the new database's key, git-ignored, never printed", async (t) => {
+  const plugin = (s: S) => path.join(s.dir, ".hydradb-plugin.local.json");
+  const s = sandbox(); t.after(s.cleanup);
+  const ff = server();
+  const r = await cli(s, ["init", "-y", "--agent", "generic", "--claimable", "--plugin"], ff.fn);
+  assert.equal(r.code, 0, r.err);
+  assert.deepEqual(JSON.parse(read(plugin(s))), { apiKey: TKEY, tenantId: "my-first-db" });
+  assert.match(read(path.join(s.dir, ".gitignore")), /^\.hydradb-plugin\.local\.json$/m);
+  assert.match(r.all, /\.hydradb-plugin\.local\.json[^\n]*saves this project's conversations and Markdown files/);
+  // Run again in the same folder: no second database, and the file is as it was.
+  const again = await cli(s, ["init", "-y", "--agent", "generic", "--claimable", "--plugin"], ff.fn);
+  assert.equal(again.code, 0, again.err);
+  assert.equal(ff.creates(), 1);
+  assert.deepEqual(JSON.parse(read(plugin(s))), { apiKey: TKEY, tenantId: "my-first-db" });
+  // Without an agent there is no plugin to give it to.
+  const bare = sandbox(); t.after(bare.cleanup);
+  const none = await cli(bare, ["init", "-y", "--claimable", "--plugin"], server().fn);
+  assert.equal(none.code, 1);
+  assert.match(none.err, /--plugin goes with --agent/);
+  assert.ok(!fs.existsSync(plugin(bare)) && !fs.existsSync(path.join(bare.dir, ".env.local")));
+});
+
+test("a blocked network: says which hosts to allow, and that no database was made", async (t) => {
+  const tunnel = new TypeError("fetch failed", { cause: new Error("Request was cancelled.", { cause: new Error("Proxy response (403) !== 200 when HTTP Tunneling") }) });
+  const dns = new TypeError("fetch failed", { cause: Object.assign(new Error("getaddrinfo ENOTFOUND"), { code: "ENOTFOUND" }) });
+  const denied = async () => new Response("Host not in allowlist", { status: 403, headers: { "x-deny-reason": "host_not_allowed" } });
+  const cutOff = async () => new Response(new ReadableStream({ start: (c) => c.error(new Error("terminated")) }), { status: 403, headers: { "x-deny-reason": "host_not_allowed" } });
+  for (const blocked of [async () => { throw tunnel; }, async () => { throw dns; }, denied, cutOff]) {
+    const s = sandbox(); t.after(s.cleanup);
+    const r = await cli(s, [...start, "--claimable"], blocked);
+    assert.equal(r.code, 1);
+    assert.match(r.err, /Could not reach api\.hydradb\.com\. .*allow \*\.hydradb\.com .*No claimable database was made\./);
+    assert.doesNotMatch(r.err, /made anyway|doesn't offer/);
+  }
+});
+
 test("a refused name is the person's to fix, not a reason to sign in", async (t) => {
   const s = sandbox(); t.after(s.cleanup);
   const r = await cli(s, [...start, "--claimable"], server({ create: refusal(400, "BAD_REQUEST") }).fn);
