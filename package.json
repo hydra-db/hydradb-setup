@@ -1,8 +1,16 @@
 {
   "name": "@hydradb/setup",
-  "version": "0.3.4",
+  "version": "0.3.5",
   "description": "Set up HydraDB in a project and in your coding agent, with no account needed first: makes a claimable database and a key, then adds the SDK, MCP and skills.",
   "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/hydra-db/hydradb-setup.git"
+  },
+  "homepage": "https://docs.hydradb.com/get-started/prompt",
+  "bugs": {
+    "url": "https://github.com/hydra-db/hydradb-setup/issues"
+  },
   "type": "commonjs",
   "bin": {
     "hydradb-setup": "bin/hydradb-setup.js"
