@@ -275,7 +275,7 @@ function agentPlan(agent: AgentId, ctx: InstallContext): Plan {
         steps,
         gitignore: [],
         restart: ctx.keyFromEnv
-          ? "Add https://mcp.hydradb.com from the cloud agent's MCP menu for memory tools"
+          ? "Add https://mcp.hydradb.com from the cloud agent's MCP menu for HydraDB tools"
           : ctx.claimable
             ? "Open Cursor Settings → MCP and switch hydradb on"
             : "Open Cursor Settings → MCP, switch hydradb on and click Connect to approve HydraDB in your browser",

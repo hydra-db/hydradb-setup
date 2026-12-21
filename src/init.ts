@@ -453,7 +453,7 @@ async function initOnce(o: InitOptions): Promise<InitResult> {
 
   // 5. SDK.
   if (o.noSdk || o.goal === "coding") {
-    changes.push({ action: "skipped", note: o.goal === "coding" ? "SDK not installed (goal: memory for your coding agent)" : "SDK not installed (--no-sdk)" });
+    changes.push({ action: "skipped", note: o.goal === "coding" ? "SDK not installed (goal: context for your coding agent)" : "SDK not installed (--no-sdk)" });
   } else {
     const manifest = recordPythonDependency(o.dir, info);
     if (manifest) changes.push(manifest);
