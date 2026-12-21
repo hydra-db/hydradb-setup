@@ -8,12 +8,12 @@ export const LAUNCHER = { command: "npx", args: ["-y", "@hydradb/setup@0", "mcp"
 
 export const SKILL_MD = `---
 name: hydradb
-description: Long-term memory and retrieval with HydraDB. Use when the user asks to remember something, recall past decisions or preferences, search their docs, or add memory to the app they are building.
+description: Context for apps and agents with HydraDB, stored as a graph. Use when the user asks to remember something, recall past decisions or preferences, search their docs, or add memory, a company brain or document search to the app they are building.
 ---
 
 # HydraDB
 
-HydraDB stores memories (preferences, decisions, facts) and knowledge (documents) in a database, and answers questions over them.
+HydraDB gives apps and agents context, stored as a graph: memories (preferences, decisions, facts), knowledge (documents) and the links between them. It finds the parts that answer a question. Memory, company brains, document search and more build on it.
 
 ## In this project
 - The database is named in \`.hydradb\` and in \`HYDRADB_DATABASE\`.
@@ -38,7 +38,7 @@ const CLAIMABLE_NOTE = `
 /** `mcp`: which MCP server belongs to this database, where an account's may be there too. */
 export function projectNote(database: string, claimable = false, mcp = ""): string {
   return `## HydraDB
-This project uses HydraDB (database \`${database}\`) for memory and retrieval.
+This project uses HydraDB (database \`${database}\`) to store and retrieve context.
 - Key: \`HYDRADB_API_KEY\` from the environment, \`.env.local\`, or \`.env\` in a Python project. Never print, log or commit it.
 - Docs for agents: https://docs.hydradb.com/llms.txt
 - Check the setup: \`npx -y @hydradb/setup@latest doctor\`${mcp ? `\n- ${mcp}` : ""}${claimable ? CLAIMABLE_NOTE : ""}`;
@@ -46,7 +46,7 @@ This project uses HydraDB (database \`${database}\`) for memory and retrieval.
 
 export function cursorRule(note: string): string {
   return `---
-description: How to use HydraDB (memory and retrieval) in this project
+description: How to use HydraDB (context for apps and agents) in this project
 alwaysApply: false
 ---
 ${note}
