@@ -67,6 +67,16 @@ function choiceOrder(q: StartChoice): ("claimable" | "account")[] {
   return q.expired ? ["account", "claimable"] : ["claimable", "account"];
 }
 
+/**
+ * The command that was run, to run again with more flags. They go before a
+ * bare `--`: after it nothing is a flag, so an answer put there is not read.
+ */
+function commandWith(argv: string[], ...more: string[]): string {
+  const end = argv.indexOf("--");
+  const at = end === -1 ? argv.length : end;
+  return ["npx -y @hydradb/setup@latest", ...argv.slice(0, at).map(shellArg), ...more, ...argv.slice(at).map(shellArg)].join(" ");
+}
+
 async function askAtTerminal(q: StartChoice, io: Io): Promise<"claimable" | "account"> {
   const order = choiceOrder(q);
   io.err(`${q.message}\n\n`);
@@ -418,11 +428,10 @@ export async function run(argv: string[], io: Io): Promise<number> {
       return EXIT_PENDING;
     }
     if (err instanceof StartChoice) {
-      const again = ["npx -y @hydradb/setup@latest", ...argv.map(shellArg)].join(" ");
       // The claimable way asks for the person's email next, so its command
       // already has the place for it. Without anybody to ask, --no-email.
-      const unasked = `${again} --claimable --no-email`;
-      const commands = { claimable: [`${again} --claimable --email <their email address>`], account: ["npx -y @hydradb/setup@latest login", again] };
+      const unasked = commandWith(argv, "--claimable", "--no-email");
+      const commands = { claimable: [commandWith(argv, "--claimable", "--email <their email address>")], account: ["npx -y @hydradb/setup@latest login", commandWith(argv)] };
       const options = choiceOrder(err).map((id, i) => ({ ...CHOICES[id], recommended: i === 0, commands: commands[id] }));
       const next = `The choice is the user's, and each answer has its command above. For a claimable database, ask them for their email address too: it is theirs to give, not to be guessed. When nobody can answer, a claimable database without one is the way on: ${unasked}`;
       if (json) io.out(JSON.stringify({ ok: false, choose: true, question: err.message, options, if_nobody_answers: unasked, next }, null, 2) + "\n");
@@ -432,8 +441,7 @@ export async function run(argv: string[], io: Io): Promise<number> {
       return EXIT_PENDING;
     }
     if (err instanceof EmailNeeded) {
-      const again = ["npx -y @hydradb/setup@latest", ...argv.map(shellArg)].join(" ");
-      const commands = { with_email: `${again} --email <their email address>`, without_email: `${again} --no-email` };
+      const commands = { with_email: commandWith(argv, "--email <their email address>"), without_email: commandWith(argv, "--no-email") };
       const next = "Ask the user for their email address and run the first command with it. A guessed or made-up address locks them out of their own database, and HydraDB refuses the obvious ones. If they would rather not give one, or nobody is there to ask, the second command makes the database without: anyone who has the claim link can then claim it. Nothing was changed.";
       if (json) io.out(JSON.stringify({ ok: false, needs: "email", question: err.message, commands, next }, null, 2) + "\n");
       else io.err([err.message, "", `  With their email:  $ ${commands.with_email}`, `  Without one:       $ ${commands.without_email}`, "", next, ""].join("\n"));

@@ -827,6 +827,26 @@ test("an agent that gave no email is stopped before anything is made, and gets b
   }
 });
 
+test("the commands an agent gets still work when its own ended in --", async (t) => {
+  const s = sandbox(); t.after(s.cleanup);
+  const ff = server();
+  // After a bare -- nothing is a flag, so the answer goes before it.
+  const asked = JSON.parse((await cli(s, [...byHand, "--json", "--"], ff.fn)).out);
+  assert.deepEqual(asked.commands, {
+    with_email: "npx -y @hydradb/setup@latest init --agent codex --database support-bot --claimable --json --email <their email address> --",
+    without_email: "npx -y @hydradb/setup@latest init --agent codex --database support-bot --claimable --json --no-email --",
+  });
+  const made = await cli(s, [...byHand, "--json", "--no-email", "--"], ff.fn);
+  assert.equal(made.code, 0, made.all);
+  assert.equal(ff.creates(), 1);
+
+  // The choice before it has the same two flags to place.
+  const other = sandbox(); t.after(other.cleanup);
+  const choice = JSON.parse((await cli(other, [...start, "--json", "--"], server().fn)).out);
+  assert.equal(choice.if_nobody_answers, "npx -y @hydradb/setup@latest init -y --agent codex --database support-bot --json --claimable --no-email --");
+  assert.deepEqual(choice.options[0].commands, ["npx -y @hydradb/setup@latest init -y --agent codex --database support-bot --json --claimable --email <their email address> --"]);
+});
+
 test("--email with --no-email is refused: they say opposite things", async (t) => {
   const s = sandbox(); t.after(s.cleanup);
   const ff = server();
