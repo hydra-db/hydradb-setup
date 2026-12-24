@@ -41,7 +41,7 @@ export type ApiResult<T> = { ok: true; status: number; data: T } | { ok: false; 
  * How the tool names itself to HydraDB, as "<name>/<version>". It used to say
  * hydradb-cli, which is the Python CLI's name, so the two looked like one.
  */
-export const CLIENT = "hydradb-setup/0.3.6";
+export const CLIENT = "hydradb-setup/0.3.7";
 export const USER_AGENT = CLIENT;
 
 export class HydraApi {
