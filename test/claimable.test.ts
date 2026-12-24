@@ -80,7 +80,7 @@ const start = ["init", "-y", "--agent", "codex", "--database", "support-bot"];
 async function withClaimable(t: { after: (f: () => void) => void }): Promise<S> {
   const s = sandbox();
   t.after(s.cleanup);
-  const r = await cli(s, [...start, "--claimable"], server().fn);
+  const r = await cli(s, [...start, "--claimable", "--no-email"], server().fn);
   assert.equal(r.code, 0, r.all);
   return s;
 }
@@ -92,12 +92,15 @@ test("not signed in, run by an agent: it gets the question and both commands, an
   assert.equal(r.code, 2);
   const q = JSON.parse(r.out);
   assert.deepEqual(q.options.map((o: { label: string; recommended: boolean }) => [o.label, o.recommended]), [["Try it now, no sign-up", true], ["Use my HydraDB account", false]]);
-  assert.equal(q.if_nobody_answers, "npx -y @hydradb/setup@latest init -y --agent codex --database support-bot --json --claimable");
+  assert.equal(q.if_nobody_answers, "npx -y @hydradb/setup@latest init -y --agent codex --database support-bot --json --claimable --no-email");
+  // The claimable way has the place for the person's email in its command.
+  assert.deepEqual(q.options[0].commands, ["npx -y @hydradb/setup@latest init -y --agent codex --database support-bot --json --claimable --email <their email address>"]);
+  assert.match(q.next, /ask them for their email address too: it is theirs to give, not to be guessed/);
   assert.deepEqual(q.options[1].commands[0], "npx -y @hydradb/setup@latest login");
   assert.equal(ff.creates(), 0);
   assert.deepEqual(fs.readdirSync(s.dir), []);
   const human = await cli(s, start, server().fn);
-  assert.match(human.err, /When nobody can answer, a claimable database is the way on: npx .*--claimable/);
+  assert.match(human.err, /When nobody can answer, a claimable database without one is the way on: npx .*--claimable --no-email/);
 });
 
 test("a folder name with a quote or a space survives in the suggested command", async (t) => {
@@ -111,7 +114,7 @@ test("a folder name with a quote or a space survives in the suggested command", 
 test("--claimable: key in the env file, link outside the project, both private, agent on the folder's key", async (t) => {
   const s = sandbox(); t.after(s.cleanup);
   const ff = server();
-  const r = await cli(s, [...start, "--claimable", "--json"], ff.fn);
+  const r = await cli(s, [...start, "--claimable", "--no-email", "--json"], ff.fn);
   assert.equal(r.code, 0, r.all);
   assert.deepEqual(ff.bodies, [{ database: "support-bot" }]);
   assert.ok(ff.calls.filter((c) => c.method === "POST").every((c) => !c.headers.Authorization), "no key sent to make one");
@@ -138,7 +141,7 @@ test("--claimable: key in the env file, link outside the project, both private, 
 
 test("the human output names the deadline, the link and what the server includes", async (t) => {
   const s = sandbox(); t.after(s.cleanup);
-  const r = await cli(s, [...start, "--claimable"], server().fn);
+  const r = await cli(s, [...start, "--claimable", "--no-email"], server().fn);
   assert.match(r.out, /✓ Claimable database created: support-bot/);
   assert.match(r.out, /HYDRADB_API_KEY in \.env\.local: the claimable database's key \(not displayed\)/);
   assert.match(r.out, /This link belongs to the user, who may not see this output\. Anyone who has it can claim the database, so it doesn't belong in code/);
@@ -147,7 +150,7 @@ test("the human output names the deadline, the link and what the server includes
 
 test("a person at their own terminal isn't told to show the link to a user", async (t) => {
   const s = sandbox(); t.after(s.cleanup);
-  const r = await cli(s, [...start, "--claimable"], server().fn, { answers: [] });
+  const r = await cli(s, [...start, "--claimable", "--no-email"], server().fn, { answers: [] });
   assert.match(r.out, /claim#link-one/);
   assert.match(r.out, /Anyone who has it can claim the database/);
   assert.doesNotMatch(r.out, /the user/);
@@ -158,8 +161,8 @@ test("a computer names itself when it asks for one, always the same way, and now
   const ff = server();
   const other = path.join(s.home, "other-app");
   fs.mkdirSync(other);
-  await cli(s, [...start, "--claimable"], ff.fn);
-  await cli({ ...s, dir: other }, [...start, "--claimable"], ff.fn);
+  await cli(s, [...start, "--claimable", "--no-email"], ff.fn);
+  await cli({ ...s, dir: other }, [...start, "--claimable", "--no-email"], ff.fn);
   const sent = ff.calls.filter((c) => c.method === "POST" && c.url.pathname === "/databases/claimable").map((c) => c.headers["X-HydraDB-Device"]);
   assert.equal(sent.length, 2);
   assert.match(sent[0]!, /^[0-9a-f]{32}$/);
@@ -174,7 +177,7 @@ test("a computer names itself when it asks for one, always the same way, and now
 test("every agent id gets a setup that needs no account", async (t) => {
   for (const agent of ["claude-code", "codex", "cursor", "vscode", "copilot-cli", "copilot-agent", "windsurf", "gemini", "openclaw", "generic"]) {
     const s = sandbox(); t.after(s.cleanup);
-    const r = await cli(s, ["init", "-y", "--agent", agent, "--claimable"], server().fn, { runner: new FakeRunner(["gemini"]) });
+    const r = await cli(s, ["init", "-y", "--agent", agent, "--claimable", "--no-email"], server().fn, { runner: new FakeRunner(["gemini"]) });
     assert.equal(r.code, 0, r.all);
     const files = [s.dir, s.home].flatMap((d) => fs.readdirSync(d, { recursive: true, withFileTypes: true })).filter((f) => f.isFile() && /mcp|config\.toml|settings/.test(f.name));
     // A server that is switched off needs nothing.
@@ -226,7 +229,7 @@ test("asked for one that can't be had: says why, how to go on with an account, a
   ] as [Reply, RegExp, boolean][]) {
     const s = sandbox(); t.after(s.cleanup);
     const ff = server({ create: reply });
-    const r = await cli(s, [...start, "--claimable"], ff.fn);
+    const r = await cli(s, [...start, "--claimable", "--no-email"], ff.fn);
     assert.equal(r.code, 1);
     assert.match(r.err, why);
     assert.match(r.err, /setup@latest login/);
@@ -239,7 +242,7 @@ test("asked for one that can't be had: says why, how to go on with an account, a
 test("the answer gets lost: one request, no key saved, and it says the create may have happened", async (t) => {
   const s = sandbox(); t.after(s.cleanup);
   const ff = server({ create: "lost" });
-  const r = await cli(s, [...start, "--claimable"], ff.fn);
+  const r = await cli(s, [...start, "--claimable", "--no-email"], ff.fn);
   assert.equal(r.code, 1);
   assert.equal(ff.creates(), 1);
   assert.match(r.err, /Could not reach api\.hydradb\.com[\s\S]*made anyway/);
@@ -249,19 +252,19 @@ test("--plugin through the command: the plugin's file gets the new database's ke
   const plugin = (s: S) => path.join(s.dir, ".hydradb-plugin.local.json");
   const s = sandbox(); t.after(s.cleanup);
   const ff = server();
-  const r = await cli(s, ["init", "-y", "--agent", "generic", "--claimable", "--plugin"], ff.fn);
+  const r = await cli(s, ["init", "-y", "--agent", "generic", "--claimable", "--no-email", "--plugin"], ff.fn);
   assert.equal(r.code, 0, r.err);
   assert.deepEqual(JSON.parse(read(plugin(s))), { apiKey: TKEY, tenantId: "my-first-db" });
   assert.match(read(path.join(s.dir, ".gitignore")), /^\.hydradb-plugin\.local\.json$/m);
   assert.match(r.all, /\.hydradb-plugin\.local\.json[^\n]*saves this project's conversations and Markdown files/);
   // Run again in the same folder: no second database, and the file is as it was.
-  const again = await cli(s, ["init", "-y", "--agent", "generic", "--claimable", "--plugin"], ff.fn);
+  const again = await cli(s, ["init", "-y", "--agent", "generic", "--claimable", "--no-email", "--plugin"], ff.fn);
   assert.equal(again.code, 0, again.err);
   assert.equal(ff.creates(), 1);
   assert.deepEqual(JSON.parse(read(plugin(s))), { apiKey: TKEY, tenantId: "my-first-db" });
   // Without an agent there is no plugin to give it to.
   const bare = sandbox(); t.after(bare.cleanup);
-  const none = await cli(bare, ["init", "-y", "--claimable", "--plugin"], server().fn);
+  const none = await cli(bare, ["init", "-y", "--claimable", "--no-email", "--plugin"], server().fn);
   assert.equal(none.code, 1);
   assert.match(none.err, /--plugin goes with --agent/);
   assert.ok(!fs.existsSync(plugin(bare)) && !fs.existsSync(path.join(bare.dir, ".env.local")));
@@ -274,7 +277,7 @@ test("a blocked network: says which hosts to allow, and that no database was mad
   const cutOff = async () => new Response(new ReadableStream({ start: (c) => c.error(new Error("terminated")) }), { status: 403, headers: { "x-deny-reason": "host_not_allowed" } });
   for (const blocked of [async () => { throw tunnel; }, async () => { throw dns; }, denied, cutOff]) {
     const s = sandbox(); t.after(s.cleanup);
-    const r = await cli(s, [...start, "--claimable"], blocked);
+    const r = await cli(s, [...start, "--claimable", "--no-email"], blocked);
     assert.equal(r.code, 1);
     assert.match(r.err, /Could not reach api\.hydradb\.com\. .*allow \*\.hydradb\.com .*No claimable database was made\./);
     assert.doesNotMatch(r.err, /made anyway|doesn't offer/);
@@ -283,7 +286,7 @@ test("a blocked network: says which hosts to allow, and that no database was mad
 
 test("a refused name is the person's to fix, not a reason to sign in", async (t) => {
   const s = sandbox(); t.after(s.cleanup);
-  const r = await cli(s, [...start, "--claimable"], server({ create: refusal(400, "BAD_REQUEST") }).fn);
+  const r = await cli(s, [...start, "--claimable", "--no-email"], server({ create: refusal(400, "BAD_REQUEST") }).fn);
   assert.match(r.err, /No claimable database was made: server says BAD_REQUEST/);
   assert.doesNotMatch(r.err, /login/);
 });
@@ -303,7 +306,7 @@ test("flags that contradict --claimable are refused before anything is made", as
   const s = sandbox(); t.after(s.cleanup);
   for (const extra of [["--account"], ["--key-from-env"], ["--workspace", "ws1"]]) {
     const ff = server();
-    const r = await cli(s, ["init", "-y", "--claimable", ...extra], ff.fn);
+    const r = await cli(s, ["init", "-y", "--claimable", "--no-email", ...extra], ff.fn);
     assert.equal(r.code, 1);
     assert.match(r.err, new RegExp(`can't be used with ${extra[0]}`));
     assert.equal(ff.calls.length, 0);
@@ -330,7 +333,7 @@ test("an exported key or database that would win over the claimable one stops it
   for (const [k, v, why] of [["HYDRADB_API_KEY", KEY, /unset HYDRADB_API_KEY/], ["HYDRADB_DATABASE", "other-db", /HYDRADB_DATABASE=other-db.*unset HYDRADB_DATABASE/]] as const) {
     s.env[k] = v;
     const ff = server();
-    const r = await cli(s, [...start, "--claimable"], ff.fn);
+    const r = await cli(s, [...start, "--claimable", "--no-email"], ff.fn);
     assert.equal(r.code, 1, k);
     assert.match(r.err, why);
     assert.equal(ff.creates(), 0);
@@ -355,7 +358,7 @@ test("the folder names another server: the database is made there, where its key
     if (where === "env file") write(path.join(s.dir, ".env.local"), "HYDRADB_BASE_URL=https://staging.example\n");
     else writeLogin(s.env, { version: 1, api_key: KEY, api_key_source: "cli", base_url: "https://staging.example", dashboard_url: "https://d.example", created_at: "x" });
     const ff = server();
-    const r = await cli(s, [...start, "--claimable"], ff.fn);
+    const r = await cli(s, [...start, "--claimable", "--no-email"], ff.fn);
     assert.equal(r.code, 0, r.all);
     assert.deepEqual([...new Set(ff.calls.map((c) => new URL(c.url).origin))], ["https://staging.example"], where);
     assert.equal(resolveCreds(s.dir, s.env).baseUrl, "https://staging.example");
@@ -385,11 +388,11 @@ test("the folder's own key is not replaced by a claimable one without --force", 
   write(path.join(s.dir, ".env.local"), `OTHER=1\nHYDRADB_API_KEY=${FOLDER_KEY}\nHYDRADB_DATABASE=db1\n`);
   const ordinary = { current: refusal(404, "NOT_A_CLAIMABLE_DATABASE") };
   const ff = server(ordinary);
-  const r = await cli(s, ["init", "-y", "--claimable"], ff.fn);
+  const r = await cli(s, ["init", "-y", "--claimable", "--no-email"], ff.fn);
   assert.equal(r.code, 1);
   assert.equal(ff.creates(), 0);
   assert.match(envFile(s), /PROJ0001/);
-  const forced = await cli(s, ["init", "-y", "--claimable", "--force"], server(ordinary).fn);
+  const forced = await cli(s, ["init", "-y", "--claimable", "--no-email", "--force"], server(ordinary).fn);
   assert.equal(forced.code, 0, forced.all);
   assert.match(envFile(s), /^OTHER=1\nHYDRADB_API_KEY=hdb_live_TEMP0001/);
   assert.match(forced.out, /key that was in \.env\.local still works/);
@@ -412,7 +415,7 @@ test("not signed in, but the folder has a working key: it is used as it is; a re
 test("run again: the same database with the days left, with or without --claimable", async (t) => {
   const s = await withClaimable(t);
   const before = envFile(s);
-  for (const argv of [start, [...start, "--claimable"]]) {
+  for (const argv of [start, [...start, "--claimable", "--no-email"]]) {
     const ff = server({ current: { status: 200, body: { status: "live", database: "support-bot", expires_at: inDays(2), documents: 12, memories: 3 } } });
     const r = await cli(s, argv, ff.fn);
     assert.equal(r.code, 0, r.all);
@@ -453,7 +456,7 @@ test("claimed: says who has it once, keeps the key, and the link is forgotten", 
   const again = server(claimed);
   assert.doesNotMatch((await cli(s, ["status"], again.fn)).out, /belongs to/);
   // Its place is taken only on purpose.
-  const blocked = await cli(s, [...start, "--claimable"], again.fn);
+  const blocked = await cli(s, [...start, "--claimable", "--no-email"], again.fn);
   assert.equal(blocked.code, 1);
   assert.match(blocked.err, /already belongs to/);
   assert.equal(again.creates(), 0);
@@ -466,7 +469,7 @@ test("expired, not signed in: the account is recommended now; --claimable starts
   assert.match(q.question, /was deleted[\s\S]*files were not touched/);
   assert.deepEqual(q.options.map((o: { label: string }) => o.label), ["Use my HydraDB account", "Try it now, no sign-up"]);
   const ff = server(gone);
-  const r = await cli(s, ["init", "-y", "--agent", "codex", "--database", "other", "--claimable"], ff.fn);
+  const r = await cli(s, ["init", "-y", "--agent", "codex", "--database", "other", "--claimable", "--no-email"], ff.fn);
   assert.equal(r.code, 0, r.all);
   assert.match(envFile(s), /HYDRADB_DATABASE=other/, "the old name is replaced with the old key");
   assert.equal(envFile(s).match(/HYDRADB_API_KEY=/g)?.length, 1);
@@ -508,7 +511,7 @@ test("Codex: the account's server is off in a claimable folder, and on again onc
   const local = path.join(s.dir, ".codex", "config.toml");
   write(path.join(s.home, ".codex", "config.toml"), '[mcp_servers.hydradb]\nurl = "https://mcp.hydradb.com"\n');
   write(local, 'model = "x"\n');
-  assert.equal((await cli(s, [...start, "--claimable"], server().fn)).code, 0);
+  assert.equal((await cli(s, [...start, "--claimable", "--no-email"], server().fn)).code, 0);
   assert.match(read(local), /\[mcp_servers\.hydradb\]\n#.*\nurl = "https:\/\/mcp\.hydradb\.com"\nenabled = false/);
   assert.match(read(path.join(s.dir, "AGENTS.md")), /use the `hydradb-claimable` server/);
   assert.equal(read(path.join(s.home, ".codex", "config.toml")), '[mcp_servers.hydradb]\nurl = "https://mcp.hydradb.com"\n', "other projects keep it");
@@ -522,7 +525,7 @@ test("Codex: the account's server is off in a claimable folder, and on again onc
 test("Codex: a hydradb server the person made with a command is left alone, because a url would stop Codex from starting", async (t) => {
   const s = sandbox(); t.after(s.cleanup);
   write(path.join(s.home, ".codex", "config.toml"), '[mcp_servers.hydradb]\ncommand = "mine"\n');
-  assert.equal((await cli(s, [...start, "--claimable"], server().fn)).code, 0);
+  assert.equal((await cli(s, [...start, "--claimable", "--no-email"], server().fn)).code, 0);
   const toml = read(path.join(s.dir, ".codex", "config.toml"));
   assert.match(toml, /hydradb-claimable/);
   assert.doesNotMatch(toml, /\[mcp_servers\.hydradb\]/);
@@ -641,7 +644,7 @@ test("a key file git tracks, or a folder that can't be written, stops it before 
   write(path.join(s.dir, ".env.local"), "A=1\n");
   await git.run("git", ["add", "-f", ".env.local"], { cwd: s.dir });
   const ff = server();
-  const r = await cli(s, [...start, "--claimable"], ff.fn, { runner: git });
+  const r = await cli(s, [...start, "--claimable", "--no-email"], ff.fn, { runner: git });
   assert.equal(r.code, 1);
   assert.match(r.err, /tracked by git/);
   assert.equal(ff.creates(), 0);
@@ -649,7 +652,7 @@ test("a key file git tracks, or a folder that can't be written, stops it before 
     const ro = sandbox(); t.after(() => { fs.chmodSync(ro.dir, 0o700); ro.cleanup(); });
     write(path.join(ro.dir, ".gitignore"), ".env.local\n");
     fs.chmodSync(ro.dir, 0o500);
-    const r2 = await cli(ro, ["init", "-y", "--claimable"], ff.fn);
+    const r2 = await cli(ro, ["init", "-y", "--claimable", "--no-email"], ff.fn);
     assert.equal(r2.code, 1);
     assert.equal(ff.creates(), 0);
   }
@@ -658,7 +661,7 @@ test("a key file git tracks, or a folder that can't be written, stops it before 
 test("made, but the key can't be saved: the person still gets the link", { skip: process.platform === "win32" || process.getuid?.() === 0 }, async (t) => {
   const s = sandbox(); t.after(() => { fs.chmodSync(s.dir, 0o700); s.cleanup(); });
   const ff = server();
-  const r = await cli(s, [...start, "--claimable"], async (u, i) => {
+  const r = await cli(s, [...start, "--claimable", "--no-email"], async (u, i) => {
     const res = await ff.fn(u, i);
     fs.chmodSync(s.dir, 0o500);
     return res;
@@ -670,7 +673,7 @@ test("made, but the key can't be saved: the person still gets the link", { skip:
 test("an empty one: setup, status and a new link say it goes sooner, until something is added", async (t) => {
   const s = sandbox(); t.after(s.cleanup);
   const soon = /It is empty\. If nothing is added to it, it is deleted sooner, on /;
-  const made = await cli(s, [...start, "--claimable"], server().fn);
+  const made = await cli(s, [...start, "--claimable", "--no-email"], server().fn);
   assert.match(made.out, soon);
   const live = (more: object) => ({ status: 200, body: { status: "live", database: "support-bot", expires_at: inDays(30), ...more } });
   assert.match((await cli(s, ["status"], server({ current: live({ delete_if_empty_at: inDays(10) }) }).fn)).out, soon);
@@ -778,8 +781,8 @@ test("a person who picks the claimable start from the question is asked for thei
   assert.deepEqual(ff.bodies, [{ database: "support-bot", email: "sam@acme.com" }]);
 });
 
-test("--email, an agent with -y, and --json are never asked", async (t) => {
-  for (const argv of [[...byHand, "--email", "eve@acme.com"], [...byHand, "-y"], [...byHand, "--json"]]) {
+test("--email, --no-email, an agent with -y, and --json are never asked at the terminal", async (t) => {
+  for (const argv of [[...byHand, "--email", "eve@acme.com"], [...byHand, "--no-email"], [...byHand, "-y", "--no-email"], [...byHand, "--json", "--no-email"]]) {
     const s = sandbox(); t.after(s.cleanup);
     const ff = server();
     // An answer is waiting. Nobody may read it.
@@ -790,12 +793,65 @@ test("--email, an agent with -y, and --json are never asked", async (t) => {
   }
 });
 
+test("an agent that gave no email is stopped before anything is made, and gets both commands", async (t) => {
+  for (const flag of ["-y", "--json"]) {
+    const s = sandbox(); t.after(s.cleanup);
+    const ff = server();
+    // An answer is waiting. An agent's run may not read it.
+    const r = await cli(s, [...byHand, flag], ff.fn, { answers: ["sam@acme.com"] });
+    assert.equal(r.code, 2, r.all);
+    assert.equal(ff.creates(), 0, flag);
+    assert.deepEqual(fs.readdirSync(s.dir), [], flag);
+    const said = flag === "--json" ? JSON.parse(r.out) : undefined;
+    const text = said ? `${said.question} ${said.next}` : r.err;
+    assert.match(text, /needs to know who can claim it/);
+    assert.match(text, /Ask the user for their email address/);
+    assert.match(text, /A guessed or made-up address locks them out/);
+    assert.match(text, /Nothing was changed\./);
+    const again = `npx -y @hydradb/setup@latest ${[...byHand, flag].join(" ")}`;
+    if (said) {
+      assert.equal(said.needs, "email");
+      assert.deepEqual(said.commands, { with_email: `${again} --email <their email address>`, without_email: `${again} --no-email` });
+    } else {
+      assert.ok(r.err.includes(`$ ${again} --email <their email address>`) && r.err.includes(`$ ${again} --no-email`), r.err);
+    }
+
+    // Each of the two commands then makes it: for that person, or for anyone.
+    const forSam = await cli(s, [...byHand, flag, "--email", "sam@acme.com"], ff.fn);
+    assert.equal(forSam.code, 0, forSam.all);
+    assert.equal(ff.bodies.at(-1)!.email, "sam@acme.com");
+    const other = sandbox(); t.after(other.cleanup);
+    const open = await cli(other, [...byHand, flag, "--no-email"], ff.fn);
+    assert.equal(open.code, 0, open.all);
+    assert.equal(ff.bodies.at(-1)!.email, undefined);
+  }
+});
+
+test("--email with --no-email is refused: they say opposite things", async (t) => {
+  const s = sandbox(); t.after(s.cleanup);
+  const ff = server();
+  const r = await cli(s, [...byHand, "-y", "--email", "sam@acme.com", "--no-email"], ff.fn);
+  assert.equal(r.code, 1);
+  assert.match(r.err, /--email and --no-email say opposite things/);
+  assert.equal(ff.creates(), 0);
+});
+
+test("a folder that already has its database is set up again without an email", async (t) => {
+  const s = sandbox(); t.after(s.cleanup);
+  const ff = server();
+  assert.equal((await cli(s, [...byHand, "-y", "--no-email"], ff.fn)).code, 0);
+  // Nothing new is made, so there is nobody to ask about.
+  const again = await cli(s, [...byHand, "-y"], ff.fn);
+  assert.equal(again.code, 0, again.all);
+  assert.equal(ff.creates(), 1);
+});
+
 test("an agent that gave no email learns how the link becomes one person's", async (t) => {
   const s = sandbox(); t.after(s.cleanup);
-  const r = await cli(s, [...start, "--claimable"], server().fn);
+  const r = await cli(s, [...start, "--claimable", "--no-email"], server().fn);
   assert.equal(r.code, 0, r.all);
   assert.match(r.out, /No email address was given, so anyone who has this link can claim the database\. With the user's own address, `npx -y @hydradb\/setup@latest claim --email <address>` makes a link that only they can use/);
-  const json = JSON.parse((await cli(sandboxed(t), [...start, "--claimable", "--json"], server().fn)).out);
+  const json = JSON.parse((await cli(sandboxed(t), [...start, "--claimable", "--no-email", "--json"], server().fn)).out);
   assert.match(json.claimable.tell_user.at(-1), /claim --email <address>/);
   // With an address there is nothing to add, and a person at the terminal was asked already.
   const forSam = await cli(sandboxed(t), [...start, "--claimable", "--email", "sam@acme.com"], server({ create: { status: 201, body: { ...emailed, api_key: TKEY, workspace_id: "tmp1" } } }).fn);
@@ -813,7 +869,7 @@ function sandboxed(t: { after: (f: () => void) => void }): S {
 test("every request says it comes from the setup tool, at this version", async (t) => {
   const s = sandbox(); t.after(s.cleanup);
   const ff = server();
-  assert.equal((await cli(s, [...start, "--claimable"], ff.fn)).code, 0);
+  assert.equal((await cli(s, [...start, "--claimable", "--no-email"], ff.fn)).code, 0);
   assert.equal(CLIENT, `hydradb-setup/${VERSION}`);
   assert.equal(VERSION, JSON.parse(read(path.join(__dirname, "..", "..", "package.json"))).version);
   assert.ok(ff.calls.length > 0);
