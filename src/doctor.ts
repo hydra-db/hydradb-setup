@@ -6,7 +6,7 @@ import { BILLING_CODES, explainError, HydraApi, type FetchFn } from "./api";
 import { maskKey, type Env } from "./config";
 import { resolveCreds } from "./creds";
 import { describeClaimable, lookUpClaimable } from "./claimable";
-import { FUNNEL_EVENTS, hideClaimLink, loadExperiments, trackOnce, type Experiments } from "./analytics";
+import { FUNNEL_EVENTS, capture, hideClaimLink, loadExperiments, trackOnce, type Experiments } from "./analytics";
 import { keyIdOf } from "./config";
 import { CLAIM_AFTER_QUERY_HINT } from "./experiments";
 
@@ -159,6 +159,7 @@ export async function runDoctor(o: {
         ...describeClaimable(looked, o.viaAgent === true),
         CLAIM_AFTER_QUERY_HINT,
       ];
+      await capture(o.env, FUNNEL_EVENTS.claimPromptShown, { placement: "after_first_query" }, undefined, experiments);
     }
   }
   return done(true, { round_trip_ms: ms, claim_prompt });

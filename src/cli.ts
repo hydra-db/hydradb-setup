@@ -13,7 +13,7 @@ import { LoginPending } from "./device";
 import { login, runWaiter, type LoginOptions } from "./login";
 import { WAITER_ENV, WindowPending, spawnWaiter } from "./window";
 import { EmailNeeded, formatInit, InitError, runInit, StartChoice } from "./init";
-import { hideClaimLink, loadExperiments } from "./analytics";
+import { capture, FUNNEL_EVENTS, hideClaimLink, loadExperiments, resetAnalyticsRun } from "./analytics";
 import { formatDoctor, runDoctor } from "./doctor";
 import { runMcp } from "./mcp";
 import { resolveCreds } from "./creds";
@@ -24,7 +24,7 @@ import { describeClaimable, lookUpClaimable, newClaimLink, claimableRecord } fro
 import { RealRunner, type Runner } from "./runner";
 import { HydraApi, type FetchFn } from "./api";
 
-export const VERSION = "0.3.6";
+export const VERSION = "0.3.7";
 
 type Flags = Record<string, string | boolean>;
 
@@ -68,6 +68,16 @@ function choiceOrder(q: StartChoice): ("claimable" | "account")[] {
   return q.expired ? ["account", "claimable"] : ["claimable", "account"];
 }
 
+/**
+ * The command that was run, to run again with more flags. They go before a
+ * bare `--`: after it nothing is a flag, so an answer put there is not read.
+ */
+function commandWith(argv: string[], ...more: string[]): string {
+  const end = argv.indexOf("--");
+  const at = end === -1 ? argv.length : end;
+  return ["npx -y @hydradb/setup@latest", ...argv.slice(0, at).map(shellArg), ...more, ...argv.slice(at).map(shellArg)].join(" ");
+}
+
 async function askAtTerminal(q: StartChoice, io: Io): Promise<"claimable" | "account"> {
   const order = choiceOrder(q);
   io.err(`${q.message}\n\n`);
@@ -85,29 +95,19 @@ async function askAtTerminal(q: StartChoice, io: Io): Promise<"claimable" | "acc
 const EMAIL_SHAPE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 /**
- * The person's own address for the claim link, or nothing: Enter skips it, and
- * so does closing the terminal. Only asked of a person at a terminal, never
- * of an agent running with -y.
+ * The person's own address for the claim link. Without it no database is
+ * made: Enter, or a closed terminal, ends the setup with nothing changed.
+ * Only asked of a person at a terminal, never of an agent running with -y.
  */
-async function askClaimEmail(io: Io, required = false): Promise<string | undefined> {
-  io.err(
-    required
-      ? "\nYour email address is needed: HydraDB emails the claim link to you, and only you can claim the database.\n"
-      : "\nYour email address makes the claim link yours: HydraDB emails it to you, and only you can claim the database.\nWithout one, anyone who has the link can claim it.\n",
-  );
+async function askClaimEmail(io: Io): Promise<string> {
+  io.err("\nA claimable database is yours: HydraDB emails you the claim link, and only you can claim it.\n");
   for (let tries = 0; tries < 3; tries++) {
-    const answer = (await io.prompt!(required ? "\nEmail: " : "\nEmail (Enter to skip): "))?.trim();
-    if (!answer) {
-      if (!required) return undefined;
-      io.err("An email address is needed to continue.\n");
-      continue;
-    }
+    const answer = (await io.prompt!("\nYour email address: "))?.trim();
+    if (!answer) break;
     if (EMAIL_SHAPE.test(answer)) return answer;
-    io.err(required ? "That doesn't look like an email address. Type it again.\n" : "That doesn't look like an email address. Type it again, or press Enter to skip.\n");
+    io.err("That doesn't look like an email address. Type it again.\n");
   }
-  if (required) return undefined;
-  io.err("Going on without an email address.\n");
-  return undefined;
+  throw new InitError("No email address, so no database was made and nothing was changed. Run the same command again with your address, or sign in with `npx -y @hydradb/setup@latest login` to use a HydraDB account instead.");
 }
 
 /** One line from the person at the terminal; undefined when they close it. */
@@ -158,7 +158,7 @@ Options:
   --email <address>     init --claimable, claim: only this person can claim the
                         database, and the link is emailed to them too. It is
                         the person's own address, so it is asked of them, not
-                        guessed. Without one, anyone with the link can claim
+                        guessed. init --claimable makes no database without it
   --account             init: use the HydraDB account (sign in first)
   --plugin              init: the agent has a HydraDB plugin; also write the key
                         file it reads (.hydradb-plugin.local.json, kept out of git)
@@ -190,6 +190,7 @@ export type Io = {
 const str = (v: string | boolean | undefined) => (typeof v === "string" ? v : undefined);
 
 export async function run(argv: string[], io: Io): Promise<number> {
+  resetAnalyticsRun();
   const { cmd, flags } = parseArgs(argv);
   const json = flags.json === true;
   const emit = (human: string, obj: unknown) => io.out(json ? JSON.stringify(obj, null, 2) + "\n" : human + "\n");
@@ -278,7 +279,7 @@ export async function run(argv: string[], io: Io): Promise<number> {
           account: flags.account === true,
           plugin: flags.plugin === true,
           ask: interactive && io.prompt ? (q) => askAtTerminal(q, io) : undefined,
-          askEmail: interactive && io.prompt ? () => askClaimEmail(io, experiments.claimFlow === "email-first") : undefined,
+          askEmail: interactive && io.prompt ? () => askClaimEmail(io) : undefined,
           viaAgent,
           log: say,
           experiments,
@@ -302,6 +303,9 @@ export async function run(argv: string[], io: Io): Promise<number> {
         const experiments = await loadExperiments(io.env);
         const hide = hideClaimLink(experiments, io.env, keyIdOf(c.apiKey ?? ""));
         const tempLines = !temp ? [] : temp.state === "expired" ? ["This database was deleted because nobody claimed it. Run init again for a new start."] : describeClaimable(temp, viaAgent, Date.now(), hide);
+        if (temp && temp.state === "live" && !hide && temp.record?.claim_url) {
+          await capture(io.env, FUNNEL_EVENTS.claimPromptShown, { placement: "setup_output" }, undefined, experiments);
+        }
         const obj = {
           ok: true,
           signed_in: !!lg,
@@ -427,21 +431,24 @@ export async function run(argv: string[], io: Io): Promise<number> {
       else io.err(`Not approved yet. ${next}\n`);
       return EXIT_PENDING;
     }
-    if (err instanceof EmailNeeded) {
-      const next = `${err.message} Example: npx -y @hydradb/setup@latest init -y --agent <id> --claimable --email <address>`;
-      if (json) io.out(JSON.stringify({ ok: false, need_email: true, error: err.message, next }, null, 2) + "\n");
-      else io.err(`${err.message}\n`);
-      return EXIT_PENDING;
-    }
     if (err instanceof StartChoice) {
-      const again = ["npx -y @hydradb/setup@latest", ...argv.map(shellArg)].join(" ");
-      const commands = { claimable: [`${again} --claimable`], account: ["npx -y @hydradb/setup@latest login", again] };
+      // A claimable database needs the person's email, so its command has
+      // the place for it. With nobody to ask there is no way on: both ways
+      // need the person.
+      const commands = { claimable: [commandWith(argv, "--claimable", "--email <their email address>")], account: ["npx -y @hydradb/setup@latest login", commandWith(argv)] };
       const options = choiceOrder(err).map((id, i) => ({ ...CHOICES[id], recommended: i === 0, commands: commands[id] }));
-      const next = `The choice is the user's, and each answer has its command above. When nobody can answer, a claimable database is the way on: ${commands.claimable[0]}`;
-      if (json) io.out(JSON.stringify({ ok: false, choose: true, question: err.message, options, if_nobody_answers: commands.claimable[0], next }, null, 2) + "\n");
+      const next = "The choice is the user's, and each answer has its command above. A claimable database needs their email address, so ask them for it too: it is theirs to give, not to be guessed. When nobody can answer, stop here and tell them HydraDB is waiting for one of the two.";
+      if (json) io.out(JSON.stringify({ ok: false, choose: true, question: err.message, options, next }, null, 2) + "\n");
       else {
         io.err([err.message, "", ...options.flatMap((o, i) => [`  ${i + 1}. ${o.label}${o.recommended ? "  (recommended)" : ""}`, `     ${o.description}`, ...o.commands.map((c) => `     $ ${c}`)]), "", next, ""].join("\n"));
       }
+      return EXIT_PENDING;
+    }
+    if (err instanceof EmailNeeded) {
+      const command = commandWith(argv, "--email <their email address>");
+      const next = "Ask the user for their email address and run the command with it. A guessed or made-up address locks them out of their own database, and HydraDB refuses the obvious ones. If nobody is there to ask, stop here and tell them HydraDB is waiting for their email address. Nothing was changed.";
+      if (json) io.out(JSON.stringify({ ok: false, needs: "email", question: err.message, command, next }, null, 2) + "\n");
+      else io.err([err.message, "", `  $ ${command}`, "", next, ""].join("\n"));
       return EXIT_PENDING;
     }
     const msg = err instanceof InitError ? err.message : (err as Error).message || String(err);

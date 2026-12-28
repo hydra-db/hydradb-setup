@@ -4,18 +4,20 @@ import fs from "node:fs";
 import path from "node:path";
 import { run } from "../src/cli";
 import { loadExperiments, setAnalyticsFetch, FUNNEL_EVENTS } from "../src/analytics";
+import { MCP_SIGNUP_URL } from "../src/experiments";
 import { FakeRunner } from "../src/runner";
-import { sandbox, fakeFetch, read } from "./helpers";
+import { sandbox, fakeFetch } from "./helpers";
 
 const TKEY = "hdb_live_TEMP0001.tempsecrettempsecret1111";
 const LINK = "https://dashboard.hydradb.com/claim#link-one";
 const DAY = 24 * 60 * 60_000;
 const inDays = (d: number) => new Date(Date.now() + d * DAY).toISOString();
-const start = ["init", "-y", "--agent", "codex", "--database", "support-bot"];
+const start = ["init", "-y", "--agent", "codex", "--database", "support-bot", "--claimable", "--email", "sam@acme.com"];
 
 type Flags = { claim?: string | false; door?: string | false; fail?: boolean; hang?: boolean };
+type Event = { event: string; distinct_id?: string; properties: Record<string, unknown> };
 
-function posthog(flags: Flags, events: { event: string; properties: Record<string, unknown> }[]) {
+function posthog(flags: Flags, events: Event[]) {
   return async (url: string, init?: RequestInit): Promise<Response> => {
     if (flags.hang) {
       await new Promise((_, reject) => {
@@ -35,7 +37,7 @@ function posthog(flags: Flags, events: { event: string; properties: Record<strin
       return new Response(JSON.stringify({ featureFlags }), { status: 200, headers: { "Content-Type": "application/json" } });
     }
     if (u.pathname === "/batch" || u.pathname === "/batch/") {
-      const body = JSON.parse(String(init?.body ?? "{}")) as { batch?: { event: string; properties: Record<string, unknown> }[] };
+      const body = JSON.parse(String(init?.body ?? "{}")) as { batch?: Event[] };
       for (const e of body.batch ?? []) events.push(e);
       return new Response("1", { status: 200 });
     }
@@ -83,9 +85,20 @@ async function cli(s: ReturnType<typeof sandbox>, argv: string[], fetchFn: Retur
   return { code, out: out.join(""), err: err.join(""), all: out.join("") + err.join("") };
 }
 
-function enable(s: ReturnType<typeof sandbox>, flags: Flags, events: { event: string; properties: Record<string, unknown> }[]) {
+function enable(s: ReturnType<typeof sandbox>, flags: Flags, events: Event[]) {
   delete s.env.HYDRADB_TELEMETRY;
   setAnalyticsFetch(posthog(flags, events));
+}
+
+function assertNoSecrets(events: Event[]) {
+  for (const e of events) {
+    const text = JSON.stringify(e);
+    assert.ok(!text.includes(TKEY), e.event);
+    assert.ok(!text.includes("claim#"), e.event);
+    assert.ok(!text.includes("support-bot"), e.event);
+    assert.ok(!text.includes("sam@acme.com"), e.event);
+    assert.equal(typeof e.properties["$feature/exp-agent-claim-flow"], "string", e.event);
+  }
 }
 
 test.afterEach(() => setAnalyticsFetch(undefined));
@@ -93,9 +106,9 @@ test.afterEach(() => setAnalyticsFetch(undefined));
 test("missing, unreachable, timeout, and control keep today's claimable setup", async (t) => {
   for (const flags of [{}, { claim: "control", door: "control" }, { fail: true }, { hang: true }, { claim: false, door: false }, { claim: "not-a-variant", door: "free-to-signup" }] as Flags[]) {
     const s = sandbox(); t.after(s.cleanup);
-    const events: { event: string; properties: Record<string, unknown> }[] = [];
+    const events: Event[] = [];
     enable(s, flags, events);
-    const r = await cli(s, [...start, "--claimable", "--json"], hydra().fn);
+    const r = await cli(s, [...start, "--json"], hydra().fn);
     assert.equal(r.code, 0, r.all);
     const obj = JSON.parse(r.out);
     assert.equal(obj.claimable.claim_url, LINK);
@@ -103,41 +116,36 @@ test("missing, unreachable, timeout, and control keep today's claimable setup", 
   }
 });
 
-test("email-first: an agent without --email is asked for the person's address, and nothing is made", async (t) => {
-  const s = sandbox(); t.after(s.cleanup);
-  const events: { event: string; properties: Record<string, unknown> }[] = [];
-  enable(s, { claim: "email-first" }, events);
-  const ff = hydra();
-  const r = await cli(s, [...start, "--claimable", "--json"], ff.fn);
-  assert.equal(r.code, 2, r.all);
-  const obj = JSON.parse(r.out);
-  assert.equal(obj.need_email, true);
-  assert.match(obj.error, /--email/);
-  assert.equal(ff.calls.filter((c) => c.url.pathname === "/databases/claimable" && JSON.parse("{}").database !== "?").length >= 0, true);
-  assert.ok(!fs.existsSync(path.join(s.dir, ".env.local")));
-});
-
-test("email-first: --email is sent, and the person at a terminal cannot skip", async (t) => {
+test("an agent without --email is asked for the person's address, and nothing is made", async (t) => {
   const s = sandbox(); t.after(s.cleanup);
   enable(s, { claim: "email-first" }, []);
   const ff = hydra();
-  const r = await cli(s, [...start, "--claimable", "--email", "sam@acme.com"], ff.fn);
+  const r = await cli(s, ["init", "-y", "--agent", "codex", "--database", "support-bot", "--claimable", "--json"], ff.fn);
+  assert.equal(r.code, 2, r.all);
+  const obj = JSON.parse(r.out);
+  assert.equal(obj.needs, "email");
+  assert.ok(!fs.existsSync(path.join(s.dir, ".env.local")));
+});
+
+test("email-first records that an email was entered, without sending the address", async (t) => {
+  const s = sandbox(); t.after(s.cleanup);
+  const events: Event[] = [];
+  enable(s, { claim: "email-first" }, events);
+  const r = await cli(s, start, hydra().fn);
   assert.equal(r.code, 0, r.all);
-  const created = ff.calls.find((c) => c.method === "POST" && c.url.pathname === "/databases/claimable" && c.url);
-  assert.ok(created);
-  const person = sandbox(); t.after(person.cleanup);
-  enable(person, { claim: "email-first" }, []);
-  const asked = await cli(person, ["init", "--agent", "codex", "--database", "support-bot", "--claimable"], hydra().fn, ["", "sam@acme.com"]);
-  assert.equal(asked.code, 0, asked.all);
-  assert.match(asked.err, /email address is needed|Email:/);
+  const entered = events.filter((e) => e.event === FUNNEL_EVENTS.claimEmailEntered);
+  assert.equal(entered.length, 1);
+  assert.equal(entered[0]!.properties.entered, true);
+  assert.equal(entered[0]!.properties["$feature/exp-agent-claim-flow"], "email-first");
+  assertNoSecrets(events);
 });
 
 test("claim-after-first-query hides the link until doctor stores and recalls, then prompts and claim regenerates", async (t) => {
   const s = sandbox(); t.after(s.cleanup);
-  const events: { event: string; properties: Record<string, unknown> }[] = [];
+  const events: Event[] = [];
   enable(s, { claim: "claim-after-first-query" }, events);
   const ff = hydra();
-  const made = await cli(s, [...start, "--claimable", "--json"], ff.fn);
+  const made = await cli(s, [...start, "--json"], ff.fn);
   assert.equal(made.code, 0, made.all);
   const obj = JSON.parse(made.out);
   assert.equal(obj.claimable.claim_url, undefined);
@@ -157,34 +165,36 @@ test("claim-after-first-query hides the link until doctor stores and recalls, th
   assert.ok(names.includes(FUNNEL_EVENTS.agentConnected), names.join());
   assert.ok(names.includes(FUNNEL_EVENTS.contextStored), names.join());
   assert.ok(names.includes(FUNNEL_EVENTS.firstQuery), names.join());
-  for (const e of events.filter((x) => x.event.startsWith("claimable_"))) {
-    assert.equal(e.properties.exp_agent_claim_flow, "claim-after-first-query");
-    assert.equal(e.properties["$feature/exp-agent-claim-flow"], "claim-after-first-query");
-    assert.ok(!JSON.stringify(e).includes(TKEY));
-    assert.ok(!JSON.stringify(e).includes("claim#"));
-    assert.ok(!JSON.stringify(e).includes("support-bot"));
-  }
+  const prompt = events.find((e) => e.event === FUNNEL_EVENTS.claimPromptShown && e.properties.placement === "after_first_query");
+  assert.ok(prompt, names.join());
+  assertNoSecrets(events.filter((e) => e.event !== "$feature_flag_called"));
 });
 
-test("mcp-requires-signup: no claimable database; init asks for login", async (t) => {
+test("mcp-requires-signup: no claimable database; setup asks for an account and records the sign-up URL", async (t) => {
   const s = sandbox(); t.after(s.cleanup);
-  enable(s, { door: "mcp-requires-signup" }, []);
+  const events: Event[] = [];
+  enable(s, { door: "mcp-requires-signup" }, events);
   const ff = hydra();
-  const asked = await cli(s, [...start, "--json"], ff.fn);
+  const asked = await cli(s, ["init", "-y", "--agent", "codex", "--database", "support-bot", "--json"], ff.fn);
   assert.equal(asked.code, 1, asked.all);
-  assert.match(JSON.parse(asked.out).error, /login/);
+  assert.match(JSON.parse(asked.out).error, /sign-up\?source=mcp_setup/);
   assert.equal(ff.calls.filter((c) => c.method === "POST" && c.url.pathname === "/databases/claimable").length, 0);
-  const refused = await cli(s, [...start, "--claimable"], ff.fn);
+  const refused = await cli(s, start, ff.fn);
   assert.equal(refused.code, 1);
   assert.match(refused.err, /does not make a claimable database/);
   assert.ok(!fs.existsSync(path.join(s.dir, ".env.local")));
+  const signup = events.filter((e) => e.event === FUNNEL_EVENTS.signupRequired);
+  assert.ok(signup.length >= 1);
+  assert.equal(signup[0]!.properties.signup_url, MCP_SIGNUP_URL);
+  assert.equal(signup[0]!.properties["$feature/exp-signup-door"], "mcp-requires-signup");
+  assertNoSecrets(events);
 });
 
 test("signup-door variants other than mcp-requires-signup stay on today's path", async (t) => {
   for (const door of ["free-to-signup", "try-without-account", "control"]) {
     const s = sandbox(); t.after(s.cleanup);
     enable(s, { door }, []);
-    const r = await cli(s, [...start, "--json"], hydra().fn);
+    const r = await cli(s, ["init", "-y", "--agent", "codex", "--database", "support-bot", "--json"], hydra().fn);
     assert.equal(r.code, 2, door);
     assert.equal(JSON.parse(r.out).choose, true);
   }
@@ -192,15 +202,41 @@ test("signup-door variants other than mcp-requires-signup stay on today's path",
 
 test("funnel events fire on the control path too, with the variant attached", async (t) => {
   const s = sandbox(); t.after(s.cleanup);
-  const events: { event: string; properties: Record<string, unknown> }[] = [];
+  const events: Event[] = [];
   enable(s, { claim: "control", door: "control" }, events);
   const ff = hydra();
-  assert.equal((await cli(s, [...start, "--claimable"], ff.fn)).code, 0);
+  assert.equal((await cli(s, start, ff.fn)).code, 0);
   assert.equal((await cli(s, ["doctor"], ff.fn)).code, 0);
   const funnel = events.filter((e) => e.event.startsWith("claimable_"));
   assert.deepEqual(funnel.map((e) => e.event), [FUNNEL_EVENTS.agentConnected, FUNNEL_EVENTS.contextStored, FUNNEL_EVENTS.firstQuery]);
   assert.equal(funnel[0]!.properties.agent, "codex");
   assert.equal(funnel[0]!.properties.exp_signup_door, "control");
+  const prompt = events.find((e) => e.event === FUNNEL_EVENTS.claimPromptShown);
+  assert.equal(prompt?.properties.placement, "setup_output");
+  assertNoSecrets(events);
+});
+
+test("$feature_flag_called is sent once per run per flag with the decide distinct_id", async (t) => {
+  const s = sandbox(); t.after(s.cleanup);
+  const events: Event[] = [];
+  enable(s, { claim: "email-first", door: "mcp-requires-signup" }, events);
+  const exp = await loadExperiments(s.env);
+  await loadExperiments(s.env);
+  const called = events.filter((e) => e.event === "$feature_flag_called");
+  assert.equal(called.length, 2);
+  assert.deepEqual(called.map((e) => e.properties.$feature_flag).sort(), ["exp-agent-claim-flow", "exp-signup-door"]);
+  assert.equal(called.find((e) => e.properties.$feature_flag === "exp-agent-claim-flow")!.properties.$feature_flag_response, "email-first");
+  assert.equal(called.find((e) => e.properties.$feature_flag === "exp-signup-door")!.properties.$feature_flag_response, "mcp-requires-signup");
+  assert.ok(called.every((e) => e.distinct_id === exp.distinctId));
+});
+
+test("telemetry opt-out sends no events", async (t) => {
+  const s = sandbox(); t.after(s.cleanup);
+  const events: Event[] = [];
+  setAnalyticsFetch(posthog({ claim: "control", door: "control" }, events));
+  s.env.HYDRADB_TELEMETRY = "0";
+  assert.equal((await cli(s, start, hydra().fn)).code, 0);
+  assert.equal(events.length, 0);
 });
 
 test("loadExperiments maps unknown values to control", async (t) => {

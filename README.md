@@ -2,7 +2,7 @@
 
 `npx -y @hydradb/setup@latest <command>` sets up HydraDB in a project and in the user's coding agent. It is what the dashboard's "paste this into your agent" prompt runs. Node 18+, no runtime dependencies.
 
-An agent told only "set up HydraDB" can follow the [setup guide](https://docs.hydradb.com/get-started/prompt.md) with no ids and no account. `init --claimable` makes a database at once, which a person claims later to keep it. Or `login` opens the sign-in page, which signs the user up if needed, picks their workspace and creates the database `my-first-db`; `init` then reads both from the login.
+An agent told only "set up HydraDB" can follow the [setup guide](https://docs.hydradb.com/get-started/prompt.md) with no ids and no account. `init --claimable --email <address>` makes a database at once for the person with that address, who claims it later to keep it. Or `login` opens the sign-in page, which signs the user up if needed, picks their workspace and creates the database `my-first-db`; `init` then reads both from the login.
 
 ## Commands
 
@@ -29,7 +29,7 @@ A **claimable database** is made without an account (`POST /databases/claimable`
 
 - The key goes in the env file like any other. The claim link is as good as ownership, so it stays out of the project: `~/.hydradb/claimable.json` (0600) keeps it under the key's id.
 - The request to make one is never repeated by itself, because a lost answer may mean that one was made.
-- `--email <address>` on `init --claimable` or `claim` makes the link for one person: the server emails it to them, and only that address can claim the database. Without it, anyone with the link can. It is the person's own address: at a terminal `init --claimable` asks for it (Enter skips), and an agent that runs it with `-y` asks the person first. One that didn't is told how `claim --email` makes the link theirs afterwards. The server writes the message for the person, and setup prints it as it is, so the chat and the email say the same.
+- `--email <address>` on `init --claimable` or `claim` says whose the database is: the server emails them the claim link, and only that address can claim the database. `init --claimable` makes no database without it. It is the person's own address: at a terminal `init --claimable` asks for it, and no answer ends the setup with nothing changed. An agent that runs it with `-y` asks the person first. A run with `-y` or `--json` and no `--email` makes nothing: it ends with exit code 2 and the command to run with `--email <their email address>`. A database made before an address was needed can be claimed by anyone with its link, and says how `claim --email` makes the link one person's. The server writes the message for the person, and setup prints it as it is, so the chat and the email say the same.
 - Running `init` again keeps the database, shows the days left, and says when somebody claimed it. After the deadline it asks again, with the account first.
 - `--claimable --force` replaces the folder's key with a new claimable database's. `--account` moves the folder to the account, and prints the old database's claim link once more.
 - The hosted MCP server signs in to an account, so agents get the local launcher in such a folder: in `.mcp.json`, `.cursor/mcp.json`, `.vscode/mcp.json`, `.agents/mcp_config.json`, and for Codex in the project's `.codex/config.toml` as `hydradb-claimable` (Codex merges it with `~/.codex/config.toml` and refuses a server that has both a URL and a command). Windsurf has no settings per folder, so it gets only the rule until the database is claimed.
@@ -88,7 +88,7 @@ PostHog flags are read with `/decide` and the public project key already used on
 
 | Flag | Variants that change this tool |
 |---|---|
-| `exp-agent-claim-flow` | `email-first`: claimable setup needs the person's email. `claim-after-first-query`: the claim link is shown after the first successful `doctor` store and query; `claim` still makes a new link. |
-| `exp-signup-door` | `mcp-requires-signup`: no claimable database; setup uses `login`. `free-to-signup` and `try-without-account` do not change this tool. |
+| `exp-agent-claim-flow` | `email-first`: same email requirement as today's control path after 0.3.7, and records `claim_email_entered`. `claim-after-first-query`: the claim link is shown after the first successful `doctor` store and query; `claim` still makes a new link. |
+| `exp-signup-door` | `mcp-requires-signup`: no claimable database; setup uses `login` and shows `https://dashboard.hydradb.com/sign-up?source=mcp_setup`. `free-to-signup` and `try-without-account` do not change this tool. |
 
-The API already records `claimable_database_created` and `claimable_database_claimed` from `X-HydraDB-Client`. This tool also sends `claimable_agent_connected`, `claimable_context_stored` and `claimable_first_query`, with the flag variants as properties. Events never include an email, a claim link, a key, or a database name.
+The API already records `claimable_database_created` and `claimable_database_claimed` from `X-HydraDB-Client`. This tool also sends `$feature_flag_called` once per run per flag, plus `claimable_agent_connected`, `claimable_context_stored`, `claimable_first_query`, `setup_signup_required`, `claim_email_entered` and `claim_prompt_shown`, with `$feature/exp-agent-claim-flow` and `$feature/exp-signup-door`. Events never include an email, a claim link, a key, or a database name.

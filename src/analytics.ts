@@ -49,7 +49,12 @@ export const FUNNEL_EVENTS = {
   agentConnected: "claimable_agent_connected",
   contextStored: "claimable_context_stored",
   firstQuery: "claimable_first_query",
+  signupRequired: "setup_signup_required",
+  claimEmailEntered: "claim_email_entered",
+  claimPromptShown: "claim_prompt_shown",
 } as const;
+
+export type ClaimPromptPlacement = "setup_output" | "after_first_query";
 
 type FunnelState = {
   agent_connected?: boolean;
@@ -70,10 +75,19 @@ const PRIVATE_FIELDS = new Set([
 ]);
 
 let fetchOverride: FetchFn | undefined;
+let runExperiments: Experiments | undefined;
+const exposedFlags = new Set<string>();
+
+/** Tests reset the per-run exposure and assignment cache. */
+export function resetAnalyticsRun(): void {
+  runExperiments = undefined;
+  exposedFlags.clear();
+}
 
 /** Tests stub PostHog without sending the HydraDB API fetch through /decide. */
 export function setAnalyticsFetch(fn: FetchFn | undefined): void {
   fetchOverride = fn;
+  resetAnalyticsRun();
 }
 
 export function telemetryDisabled(env: Env): boolean {
@@ -157,10 +171,14 @@ async function post(url: string, body: unknown, timeoutMs: number, fetchFn: Fetc
  * flip a person back to control.
  */
 export async function loadExperiments(env: Env, fetchFn: FetchFn = fetchOverride ?? fetch): Promise<Experiments> {
+  if (runExperiments) return runExperiments;
   const id = distinctId(env);
   const cached = readCache(env, id);
   // Tests and opted-out installs keep today's behaviour and make no PostHog call.
-  if (telemetryDisabled(env) && !fetchOverride) return cached ?? control(id);
+  if (telemetryDisabled(env) && !fetchOverride) {
+    runExperiments = cached ?? control(id);
+    return runExperiments;
+  }
   try {
     const data = (await post(`${POSTHOG_HOST}/decide?v=3`, { api_key: posthogKey(env), distinct_id: id }, DECIDE_TIMEOUT_MS, fetchFn)) as {
       featureFlags?: Record<string, unknown>;
@@ -172,23 +190,22 @@ export async function loadExperiments(env: Env, fetchFn: FetchFn = fetchOverride
       signupDoor: asSignupDoor(flags[FLAG_SIGNUP_DOOR]),
     };
     writeCache(env, exp);
-    if (!telemetryDisabled(env)) {
-      await captureFlag(env, fetchFn, exp, FLAG_CLAIM_FLOW, flags[FLAG_CLAIM_FLOW], exp.claimFlow);
-      await captureFlag(env, fetchFn, exp, FLAG_SIGNUP_DOOR, flags[FLAG_SIGNUP_DOOR], exp.signupDoor);
-    }
+    runExperiments = exp;
+    await captureFlag(env, fetchFn, exp, FLAG_CLAIM_FLOW, exp.claimFlow);
+    await captureFlag(env, fetchFn, exp, FLAG_SIGNUP_DOOR, exp.signupDoor);
     return exp;
   } catch {
-    return cached ?? control(id);
+    runExperiments = cached ?? control(id);
+    return runExperiments;
   }
 }
 
-async function captureFlag(env: Env, fetchFn: FetchFn, exp: Experiments, flag: string, raw: unknown, assigned: string): Promise<void> {
-  // Only record an exposure when PostHog actually returned this flag.
-  if (raw === undefined) return;
+async function captureFlag(env: Env, fetchFn: FetchFn, exp: Experiments, flag: string, assigned: string): Promise<void> {
+  if (exposedFlags.has(flag)) return;
+  exposedFlags.add(flag);
   await capture(env, "$feature_flag_called", {
     $feature_flag: flag,
     $feature_flag_response: assigned,
-    [`$feature/${flag}`]: assigned,
   }, fetchFn, exp);
 }
 
