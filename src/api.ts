@@ -112,7 +112,7 @@ export class HydraApi {
   }
 
   /** Never repeated by itself: a create whose answer was lost may have been done. */
-  createClaimable(body: { database?: string; email?: string }, device?: string) {
+  createClaimable(body: { database?: string; email?: string; ref?: string }, device?: string) {
     return this.request<CreatedClaimable>("POST", "/databases/claimable", { json: body, headers: device ? { "X-HydraDB-Device": device } : undefined });
   }
 
