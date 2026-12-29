@@ -10,7 +10,8 @@ const SIGNUP = "https://dashboard.hydradb.com/sign-up";
 
 test("parseRef keeps a short URL-safe id and ignores anything else", () => {
   assert.equal(parseRef("partner_1"), "partner_1");
-  assert.equal(parseRef("  abc.DEF~9  "), "abc.DEF~9");
+  assert.equal(parseRef("  abc.DEF:9  "), "abc.DEF:9");
+  assert.equal(parseRef("abc.DEF~9"), undefined);
   assert.equal(parseRef("a".repeat(100)), "a".repeat(100));
   assert.equal(parseRef("a".repeat(101)), undefined);
   assert.equal(parseRef(""), undefined);
@@ -37,7 +38,9 @@ test("parseArgs reads --ref and --ref=", () => {
 test("withRef puts ref in the query string, before a claim link's fragment", () => {
   assert.equal(withRef(CLAIM, "partner_1"), "https://dashboard.hydradb.com/claim?ref=partner_1#link-one");
   assert.equal(withRef(SIGNUP, "partner_1"), "https://dashboard.hydradb.com/sign-up?ref=partner_1");
-  assert.equal(withRef("https://dashboard.hydradb.com/sign-up?source=setup", "a b"), "https://dashboard.hydradb.com/sign-up?source=setup&ref=a+b");
+  assert.equal(withRef("https://dashboard.hydradb.com/sign-up?source=setup", "visitor:abc"), "https://dashboard.hydradb.com/sign-up?source=setup&ref=visitor%3Aabc");
+  assert.equal(withRef("https://dashboard.hydradb.com/claim?ref=partner_1#link-one", "partner_1"), "https://dashboard.hydradb.com/claim?ref=partner_1#link-one");
+  assert.equal(withRef(withRef(CLAIM, "partner_1"), "partner_1"), "https://dashboard.hydradb.com/claim?ref=partner_1#link-one");
   assert.equal(withRef(CLAIM, undefined), CLAIM);
   assert.equal(withRef("https://dashboard.hydradb.com/oauth/authorize?client_id=hydradb-cli", "partner_1"), "https://dashboard.hydradb.com/oauth/authorize?client_id=hydradb-cli");
 });
@@ -49,6 +52,8 @@ test("withRefInText rewrites sign-up and claim links and leaves the rest", () =>
     "Sign up (https://dashboard.hydradb.com/sign-up?ref=partner_1) or open https://dashboard.hydradb.com/claim?ref=partner_1#link-one. Then https://dashboard.hydradb.com/oauth/authorize.",
   );
   assert.equal(withRefInText(text, undefined), text);
+  const json = JSON.stringify({ message: "Sign up: https://dashboard.hydradb.com/sign-up?source=mcp_setup\nNo email" });
+  assert.match(withRefInText(json, "partner_1"), /sign-up\?source=mcp_setup&ref=partner_1\\nNo email/);
 });
 
 function claimServer() {
@@ -142,6 +147,18 @@ test("a sign-up link printed after a refused create carries ref", async (t) => {
   });
   assert.equal(code, 1);
   assert.match(err.join(""), /https:\/\/dashboard\.hydradb\.com\/sign-up\?ref=partner_1/);
+});
+
+test("--ref with no id is an error and makes no request", async (t) => {
+  const s = sandbox();
+  t.after(s.cleanup);
+  const out: string[] = [];
+  const code = await run(["init", "-y", "--json", "--claimable", "--email", "sam@acme.com", "--ref"], {
+    env: s.env, cwd: s.dir, out: (x) => out.push(x), err: () => {}, runner: new FakeRunner(),
+    fetchFn: async () => { throw new Error("no request expected"); }, isTTY: false,
+  });
+  assert.equal(code, 1);
+  assert.match(JSON.parse(out.join("")).error, /--ref needs an id/);
 });
 
 test("without --ref the create body and claim link stay as they are", async (t) => {

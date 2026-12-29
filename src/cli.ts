@@ -160,8 +160,9 @@ Options:
                         the person's own address, so it is asked of them, not
                         guessed. init --claimable makes no database without it
   --ref <id>            optional referral id (or HYDRADB_REF). Appended to
-                        sign-up and claim links the tool prints. A value that
-                        is not a short URL-safe id is ignored
+                        sign-up, sign-in and claim links the tool prints. A
+                        value that is not a short id is ignored. --ref with
+                        no id is an error
   --account             init: use the HydraDB account (sign in first)
   --plugin              init: the agent has a HydraDB plugin; also write the key
                         file it reads (.hydradb-plugin.local.json, kept out of git)
@@ -205,6 +206,10 @@ export async function run(argv: string[], io: Io): Promise<number> {
     else writeErr(`hydradb: ${message}\n`);
     return code;
   };
+  // --ref with no id is a usage error. A bad id is ignored, so setup stays as it is today.
+  if (flags.ref !== undefined && (typeof flags.ref !== "string" || !flags.ref.trim())) {
+    return fail("--ref needs an id, like --ref 0193f2a1-7c3e-7b2a-9d4f-1a2b3c4d5e6f. Nothing was changed.");
+  }
   // Without its address, the link would be for anyone: not what was asked.
   if (flags.email !== undefined && !str(flags.email)?.trim()) return fail("--email needs an address, like --email name@example.com. Nothing was changed.");
   if (flags.version) {

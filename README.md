@@ -19,7 +19,7 @@ An agent told only "set up HydraDB" can follow the [setup guide](https://docs.hy
 
 Global: `--json` (machine output on stdout; progress on stderr), `-y/--yes`, `--help`, `--version`, `--dashboard-url`, `--base-url` (or `HYDRADB_DASHBOARD_URL`, `HYDRADB_BASE_URL`), `--ref <id>` (or `HYDRADB_REF`). `HYDRADB_CONFIG_DIR` moves `~/.hydradb`.
 
-`--ref` is an optional referral id: 1 to 100 characters from `A–Z`, `a–z`, `0–9`, `.`, `_`, `~` and `-`. Anything else is ignored, and setup runs as if no id was given. When it is set, sign-up and claim links the tool prints carry `ref=<id>` in the query string (before a claim link's `#token`), and creating a claimable database sends `ref` as an extra field on `POST /databases/claimable`. That request already ignores fields it does not use.
+`--ref` is an optional referral id: 1 to 100 characters from `A–Z`, `a–z`, `0–9`, `.`, `_`, `:` and `-`, the same characters the homepage command allows. `--ref` with no id is an error. Any other bad value is ignored, and setup runs as if no id was given. When it is set, sign-up, sign-in and claim links the tool prints carry `ref=<id>` in the query string (before a claim link's `#token`), and creating a claimable database sends `ref` on `POST /databases/claimable`.
 
 `init` flags: `--agent <id>`, `--claimable`, `--email <address>` (with `--claimable`), `--account`, `--workspace`, `--database`, `--collection`, `--goal agent|knowledge|coding|explore` (`coding` skips the SDK), `--key-from-env` (cloud agents, or any shell where `HYDRADB_API_KEY` is already set: use that key, write no key anywhere), `--no-sdk`, `--plugin` (the agent has a HydraDB plugin: also write the key file it reads), `--dir`, `--force`.
 
