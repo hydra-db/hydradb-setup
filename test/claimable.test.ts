@@ -225,6 +225,7 @@ test("asked for one that can't be had: says why, how to go on with an account, a
     [refusal(429, "CLAIMABLE_DATABASES_FULL", { limit: "device", ...until }), /this computer has made all it can today\. The next one can be made on .*December.*\. To go on now, sign up for a free account \(https:\/\/dashboard\.hydradb\.com\/sign-up\)/, false],
     [refusal(429, "CLAIMABLE_DATABASES_FULL", { limit: "network_hour", ...until }), /your network \(everyone who shares your IP address\) has made all it can in one hour\. The next one can be made on .*December/, false],
     [refusal(429, "CLAIMABLE_DATABASES_FULL", { limit: "network_day", ...until }), /has made all it can in 24 hours\. The next one/, false],
+    [refusal(429, "CLAIMABLE_DATABASES_FULL", { limit: "email", ...until }), /this email address already has a claimable database that nobody has claimed, and a person can have one at a time\. Claim that one with the link HydraDB emailed to the address .*\. Unclaimed, it is deleted on .*December.*, and another can be made then\. To go on now, sign up/, false],
     [refusal(429, "RATE_LIMITED"), /too many requests/, false],
     [refusal(503, "SERVICE_UNAVAILABLE"), /couldn't make one/, false],
     [{ status: 502, body: "bad gateway" }, /didn't confirm/, true],
