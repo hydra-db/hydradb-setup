@@ -45,6 +45,8 @@ export type InitOptions = {
   claimable?: boolean;
   /** --email: the only person who can claim the new database. They get the link by email too. */
   email?: string;
+  /** --ref / HYDRADB_REF: sent with the create when it is a usable id. */
+  ref?: string;
   /** --plugin: also write the key file that HydraDB's coding-agent plugins read. */
   plugin?: boolean;
   /** --account: the HydraDB account, also where the folder has a claimable database. */
@@ -351,7 +353,7 @@ async function initOnce(o: InitOptions): Promise<InitResult> {
     } catch (err) {
       throw new InitError(`A claimable database's key and link couldn't be saved here, so none was made: ${(err as Error).message}`);
     }
-    const r = await new HydraApi(base, "", o.fetchFn).createClaimable({ database, email: claimEmail! }, deviceId(o.env));
+    const r = await new HydraApi(base, "", o.fetchFn).createClaimable({ database, email: claimEmail!, ...(o.ref ? { ref: o.ref } : {}) }, deviceId(o.env));
     if (!r.ok && r.error.status === 400) throw new InitError(`No claimable database was made: ${r.error.message}`);
     const d = r.ok ? r.data : undefined;
     if (!d?.api_key || !d.database) {

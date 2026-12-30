@@ -22,8 +22,9 @@ import { runUnlink } from "./unlink";
 import { describeClaimable, lookUpClaimable, newClaimLink, claimableRecord } from "./claimable";
 import { RealRunner, type Runner } from "./runner";
 import { HydraApi, type FetchFn } from "./api";
+import { resolveRef, withRefInText } from "./ref";
 
-export const VERSION = "0.3.8";
+export const VERSION = "0.3.9";
 
 type Flags = Record<string, string | boolean>;
 
@@ -158,6 +159,10 @@ Options:
                         database, and the link is emailed to them too. It is
                         the person's own address, so it is asked of them, not
                         guessed. init --claimable makes no database without it
+  --ref <id>            optional referral id (or HYDRADB_REF). Appended to
+                        sign-up, sign-in and claim links the tool prints. A
+                        value that is not a short id is ignored. --ref with
+                        no id is an error
   --account             init: use the HydraDB account (sign in first)
   --plugin              init: the agent has a HydraDB plugin; also write the key
                         file it reads (.hydradb-plugin.local.json, kept out of git)
@@ -191,12 +196,20 @@ const str = (v: string | boolean | undefined) => (typeof v === "string" ? v : un
 export async function run(argv: string[], io: Io): Promise<number> {
   const { cmd, flags } = parseArgs(argv);
   const json = flags.json === true;
-  const emit = (human: string, obj: unknown) => io.out(json ? JSON.stringify(obj, null, 2) + "\n" : human + "\n");
+  // A bad --ref or HYDRADB_REF is ignored: output and requests stay as they are today.
+  const ref = resolveRef(flags.ref, io.env.HYDRADB_REF);
+  const out = (s: string) => io.out(withRefInText(s, ref));
+  const writeErr = (s: string) => io.err(withRefInText(s, ref));
+  const emit = (human: string, obj: unknown) => out(json ? JSON.stringify(obj, null, 2) + "\n" : human + "\n");
   const fail = (message: string, code = 1) => {
-    if (json) io.out(JSON.stringify({ ok: false, error: message }, null, 2) + "\n");
-    else io.err(`hydradb: ${message}\n`);
+    if (json) out(JSON.stringify({ ok: false, error: message }, null, 2) + "\n");
+    else writeErr(`hydradb: ${message}\n`);
     return code;
   };
+  // --ref with no id is a usage error. A bad id is ignored, so setup stays as it is today.
+  if (flags.ref !== undefined && (typeof flags.ref !== "string" || !flags.ref.trim())) {
+    return fail("--ref needs an id, like --ref 0193f2a1-7c3e-7b2a-9d4f-1a2b3c4d5e6f. Nothing was changed.");
+  }
   // Without its address, the link would be for anyone: not what was asked.
   if (flags.email !== undefined && !str(flags.email)?.trim()) return fail("--email needs an address, like --email name@example.com. Nothing was changed.");
   if (flags.version) {
@@ -215,7 +228,7 @@ export async function run(argv: string[], io: Io): Promise<number> {
       env: io.env,
       fetchFn: io.fetchFn,
       runner: io.runner,
-      log: (l) => io.err(l + "\n"),
+      log: (l) => writeErr(l + "\n"),
       dashboardFlag: str(flags["dashboard-url"]),
       baseFlag: str(flags["base-url"]),
       workspaceId: str(flags.workspace),
@@ -252,7 +265,7 @@ export async function run(argv: string[], io: Io): Promise<number> {
       }
       case "init": {
         const interactive = io.isTTY && !json && flags.yes !== true;
-        const say = (l: string) => io.err(l + "\n");
+        const say = (l: string) => writeErr(l + "\n");
         const r = await runInit({
           dir,
           home,
@@ -273,6 +286,7 @@ export async function run(argv: string[], io: Io): Promise<number> {
           loginIfNeeded: interactive ? doLogin : undefined,
           claimable: flags.claimable === true,
           email: str(flags.email),
+          ref,
           account: flags.account === true,
           plugin: flags.plugin === true,
           ask: interactive && io.prompt ? (q) => askAtTerminal(q, io) : undefined,
@@ -412,14 +426,14 @@ export async function run(argv: string[], io: Io): Promise<number> {
     if (err instanceof LoginPending) {
       const { link, user_code, expires_at } = err.request;
       const next = "The link and the code are for the user, who can approve on any device. The same login command, run again, waits for their approval and finishes the sign-in.";
-      if (json) io.out(JSON.stringify({ ok: false, pending: true, link, code: user_code, expires_at: new Date(expires_at).toISOString(), next }, null, 2) + "\n");
-      else io.err(`Not approved yet. ${next}\n`);
+      if (json) out(JSON.stringify({ ok: false, pending: true, link, code: user_code, expires_at: new Date(expires_at).toISOString(), next }, null, 2) + "\n");
+      else writeErr(`Not approved yet. ${next}\n`);
       return EXIT_PENDING;
     }
     if (err instanceof WindowPending) {
       const next = "A browser window is open for the user to approve in. The same login command, run again after that, finishes the sign-in without opening another window. If no window appeared, --no-browser gives a link and a code instead.";
-      if (json) io.out(JSON.stringify({ ok: false, pending: true, next }, null, 2) + "\n");
-      else io.err(`Not approved yet. ${next}\n`);
+      if (json) out(JSON.stringify({ ok: false, pending: true, next }, null, 2) + "\n");
+      else writeErr(`Not approved yet. ${next}\n`);
       return EXIT_PENDING;
     }
     if (err instanceof StartChoice) {
@@ -429,17 +443,17 @@ export async function run(argv: string[], io: Io): Promise<number> {
       const commands = { claimable: [commandWith(argv, "--claimable", "--email <their email address>")], account: ["npx -y @hydradb/setup@latest login", commandWith(argv)] };
       const options = choiceOrder(err).map((id, i) => ({ ...CHOICES[id], recommended: i === 0, commands: commands[id] }));
       const next = "The choice is the user's, and each answer has its command above. A claimable database needs their email address, so ask them for it too: it is theirs to give, not to be guessed. When nobody can answer, stop here and tell them HydraDB is waiting for one of the two.";
-      if (json) io.out(JSON.stringify({ ok: false, choose: true, question: err.message, options, next }, null, 2) + "\n");
+      if (json) out(JSON.stringify({ ok: false, choose: true, question: err.message, options, next }, null, 2) + "\n");
       else {
-        io.err([err.message, "", ...options.flatMap((o, i) => [`  ${i + 1}. ${o.label}${o.recommended ? "  (recommended)" : ""}`, `     ${o.description}`, ...o.commands.map((c) => `     $ ${c}`)]), "", next, ""].join("\n"));
+        writeErr([err.message, "", ...options.flatMap((o, i) => [`  ${i + 1}. ${o.label}${o.recommended ? "  (recommended)" : ""}`, `     ${o.description}`, ...o.commands.map((c) => `     $ ${c}`)]), "", next, ""].join("\n"));
       }
       return EXIT_PENDING;
     }
     if (err instanceof EmailNeeded) {
       const command = commandWith(argv, "--email <their email address>");
       const next = "Ask the user for their email address and run the command with it. A guessed or made-up address locks them out of their own database, and HydraDB refuses the obvious ones. If nobody is there to ask, stop here and tell them HydraDB is waiting for their email address. Nothing was changed.";
-      if (json) io.out(JSON.stringify({ ok: false, needs: "email", question: err.message, command, next }, null, 2) + "\n");
-      else io.err([err.message, "", `  $ ${command}`, "", next, ""].join("\n"));
+      if (json) out(JSON.stringify({ ok: false, needs: "email", question: err.message, command, next }, null, 2) + "\n");
+      else writeErr([err.message, "", `  $ ${command}`, "", next, ""].join("\n"));
       return EXIT_PENDING;
     }
     const msg = err instanceof InitError ? err.message : (err as Error).message || String(err);
@@ -459,4 +473,3 @@ export function main(argv: string[]): Promise<number> {
     prompt: promptLine,
   });
 }
-
