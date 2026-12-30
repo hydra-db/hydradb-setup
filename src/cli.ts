@@ -24,7 +24,7 @@ import { RealRunner, type Runner } from "./runner";
 import { HydraApi, type FetchFn } from "./api";
 import { resolveRef, withRefInText } from "./ref";
 
-export const VERSION = "0.3.8";
+export const VERSION = "0.3.9";
 
 type Flags = Record<string, string | boolean>;
 
